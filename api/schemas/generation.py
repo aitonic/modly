@@ -8,4 +8,6 @@ class JobStatus(BaseModel):
     progress: int = 0              # 0–100
     step: Optional[str] = None    # Human-readable current step
     output_url: Optional[str] = None
+    color_source: Optional[str] = None
+    device_used: Optional[str] = None
     error: Optional[str] = None

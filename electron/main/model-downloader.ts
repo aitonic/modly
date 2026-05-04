@@ -3,7 +3,7 @@
  * No longer depends on the Go API catalog.
  */
 import { existsSync, readdirSync, statSync, readFileSync } from 'fs'
-import { join } from 'path'
+import { isAbsolute, join, normalize } from 'path'
 import { getSettings } from './settings-store'
 import { app } from 'electron'
 
@@ -32,6 +32,8 @@ export function isModelDownloaded(modelsDir: string, modelId: string, downloadCh
   const modelDir = join(modelsDir, modelId)
   if (!existsSync(modelDir)) return false
   if (downloadCheck && downloadCheck.trim()) {
+    const check = normalize(downloadCheck)
+    if (isAbsolute(check) || check.split(/[\\/]/).includes('..')) return false
     return existsSync(join(modelDir, downloadCheck))
   }
   try {

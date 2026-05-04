@@ -101,6 +101,7 @@ def _resolve_ready_schema(GenClass, node: dict, manifest: dict) -> list:
 def _apply_manifest_metadata(gen, manifest: dict, node: dict) -> None:
     gen.hf_repo = node.get("hf_repo") or manifest.get("hf_repo", "")
     gen.hf_skip_prefixes = node.get("hf_skip_prefixes") or manifest.get("hf_skip_prefixes", [])
+    gen.hf_include_prefixes = node.get("hf_include_prefixes") or manifest.get("hf_include_prefixes", [])
     gen.download_check = node.get("download_check") or manifest.get("download_check", "")
     gen._params_schema = node.get("params_schema") or manifest.get("params_schema", [])
 

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { useAppStore, GenerationOptions } from '@shared/stores/appStore'
+import { normalizeJobStatus, type JobStatusResult, type RawJobStatus } from './jobStatus'
 
 export function useApi() {
   const apiUrl = useAppStore((s) => s.apiUrl)
@@ -33,15 +34,9 @@ export function useApi() {
     return { jobId: data.job_id }
   }
 
-  async function pollJobStatus(jobId: string): Promise<{
-    status: 'pending' | 'running' | 'done' | 'error'
-    progress: number
-    step?: string
-    outputUrl?: string
-    error?: string
-  }> {
-    const { data } = await client.get(`/generate/status/${jobId}`)
-    return { ...data, outputUrl: data.output_url }
+  async function pollJobStatus(jobId: string): Promise<JobStatusResult> {
+    const { data } = await client.get<RawJobStatus>(`/generate/status/${jobId}`)
+    return normalizeJobStatus(data)
   }
 
   async function getModelStatus(): Promise<{

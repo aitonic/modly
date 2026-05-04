@@ -75,7 +75,14 @@ export function useGeneration() {
       }
 
       if (result.status === 'done') {
-        updateCurrentJob({ status: 'done', progress: 100, outputUrl: result.outputUrl, originalOutputUrl: result.outputUrl })
+        updateCurrentJob({
+          status: 'done',
+          progress: 100,
+          outputUrl: result.outputUrl,
+          originalOutputUrl: result.outputUrl,
+          colorSource: result.colorSource,
+          deviceUsed: result.deviceUsed,
+        })
         if (result.outputUrl) pushMeshUrl(result.outputUrl)
         break
       }

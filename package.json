@@ -10,7 +10,7 @@
     "build": "node scripts/build-builtins.mjs && electron-vite build",
     "preview": "electron-vite preview",
     "prepare-resources": "node scripts/download-python-embed.js",
-    "test": "cd api && python3 -m unittest discover -s tests && cd .. && node --test electron/main/*.test.mjs",
+    "test": "cd api && if test -x .venv/bin/python; then .venv/bin/python -m unittest discover -s tests; else python3 -m unittest discover -s tests; fi && cd .. && node --test electron/main/*.test.mjs src/**/*.test.mjs",
     "package": "cross-env CSC_IDENTITY_AUTO_DISCOVERY=false npm run build && npm run prepare-resources && electron-builder",
     "package:mac": "cross-env CSC_IDENTITY_AUTO_DISCOVERY=false npm run build && npm run prepare-resources && electron-builder --mac --arm64",
     "lint": "eslint ."

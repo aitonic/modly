@@ -44,6 +44,36 @@ Apple Silicon changes the constraints under which Modly runs:
 
 ## Consequences
 
+- Apple Silicon Local Image-to-3D product contract:
+  The Apple Silicon backend is the authority for image-to-3D generation. The
+  public frontend sends only an image to the Public Generation API
+  (`POST /generate/from-image`), polls job status, and loads the Three.js Asset URL from
+  the resulting relative `/workspace/...` output URL with Three.js. The configured generation
+  model comes from backend registry state, not from public frontend `model_id`
+  or HuggingFace repository input.
+
+- Generation Service Readiness:
+  `GET /status/ready` reports whether the configured model is available,
+  compatible, downloaded, and within the backend memory budget. Public
+  generation returns HTTP 503 when readiness fails. The backend/operator model
+  download path verifies `download_check` before success; public generation
+  does not perform first-request auto-download.
+
+- Apple Silicon Compatibility and inference defaults:
+  Extension manifests may declare Apple Silicon Compatibility metadata at top
+  level and per node. Explicit incompatible nodes cannot download weights or
+  generate. Unknown compatibility remains usable. Runtime adaptation is limited
+  to inference-path params: MPS requirement, no CPU fallback, material fallback
+  order, and Generation Memory Budget texture caps. Generation requests strip
+  weight mutation keys; Modly does not rewrite, quantize, or replace original
+  model weights for Apple Silicon.
+
+- Asset Color Source:
+  Completed generation status may report `color_source` and `device_used`.
+  The backend detects texture, vertex color, material color, or none from the
+  generated GLB so the frontend/viewer can understand how Three.js should
+  interpret visible color without changing the relative asset URL contract.
+
 - Packaging:
   Modly packages macOS as an Apple Silicon build path only, including the
   embedded Python runtime in the app bundle. See `package.json:99`.

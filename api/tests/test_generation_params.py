@@ -1,0 +1,74 @@
+import unittest
+
+from routers.generation import build_generation_params
+
+
+class GenerationParamsTests(unittest.TestCase):
+    def test_public_generation_defaults_require_mps_without_cpu_fallback(self) -> None:
+        params = build_generation_params(
+            remesh=None,
+            enable_texture=None,
+            texture_resolution=None,
+            model_params={},
+        )
+
+        self.assertEqual(params["device_preference"], "mps")
+        self.assertEqual(params["allow_cpu_fallback"], False)
+
+    def test_public_generation_defaults_include_material_fallback_order(self) -> None:
+        params = build_generation_params(None, None, None, {})
+
+        self.assertEqual(
+            params["material_fallback_order"],
+            ["texture", "vertex_color", "material_color"],
+        )
+
+    def test_model_params_cannot_override_runtime_keys(self) -> None:
+        params = build_generation_params(None, None, None, {
+            "device_preference": "cuda",
+            "allow_cpu_fallback": True,
+            "material_fallback_order": ["none"],
+        })
+
+        self.assertEqual(params["device_preference"], "mps")
+        self.assertEqual(params["allow_cpu_fallback"], False)
+        self.assertEqual(params["material_fallback_order"], ["texture", "vertex_color", "material_color"])
+
+    def test_invalid_model_params_still_produce_defaults(self) -> None:
+        params = build_generation_params(None, None, None, None)
+
+        self.assertEqual(params["device_preference"], "mps")
+        self.assertEqual(params["allow_cpu_fallback"], False)
+
+    def test_weight_mutation_request_keys_are_stripped(self) -> None:
+        params = build_generation_params(None, None, None, {
+            "convert_weights": True,
+            "rewrite_model_weights": True,
+            "quantize_weights_for_mps": True,
+            "prompt_strength": 0.8,
+        })
+
+        self.assertNotIn("convert_weights", params)
+        self.assertNotIn("rewrite_model_weights", params)
+        self.assertNotIn("quantize_weights_for_mps", params)
+        self.assertEqual(params["prompt_strength"], 0.8)
+
+    def test_internal_remesh_value_is_preserved(self) -> None:
+        params = build_generation_params("triangle", None, None, {})
+
+        self.assertEqual(params["remesh"], "triangle")
+
+    def test_internal_texture_options_are_preserved(self) -> None:
+        params = build_generation_params(None, True, 1024, {})
+
+        self.assertEqual(params["enable_texture"], True)
+        self.assertEqual(params["texture_resolution"], 1024)
+
+    def test_internal_json_params_remain_type_compatible(self) -> None:
+        params = build_generation_params(None, None, None, {"seed": 123})
+
+        self.assertEqual(params["seed"], 123)
+
+
+if __name__ == "__main__":
+    unittest.main()

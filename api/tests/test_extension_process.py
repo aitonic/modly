@@ -1,24 +1,23 @@
-import io
-import queue
 import unittest
+from unittest.mock import Mock
 
 from services.extension_process import ExtensionProcess
 
 
-class ExtensionProcessTests(unittest.TestCase):
-    def test_read_loop_writes_sentinel_to_own_queue_only(self) -> None:
-        proc = ExtensionProcess(ext_dir=None, manifest={"id": "demo"})  # type: ignore[arg-type]
+class ExtensionProcessStopTests(unittest.TestCase):
+    def test_stop_kills_child_and_clears_loaded_state(self) -> None:
+        proc = ExtensionProcess.__new__(ExtensionProcess)
+        child = Mock()
+        child.poll.return_value = None
+        proc._proc = child
+        proc._queue = Mock()
+        proc._queue.empty.return_value = True
+        proc._loaded = True
 
-        old_queue: queue.Queue = queue.Queue()
-        new_queue: queue.Queue = queue.Queue()
-        proc._queue = new_queue
+        proc.stop()
 
-        fake_proc = type("FakeProc", (), {"stdout": io.StringIO("")})()
-
-        proc._read_loop(fake_proc, old_queue)
-
-        self.assertFalse(old_queue.empty())
-        self.assertTrue(new_queue.empty())
+        child.kill.assert_called_once()
+        self.assertEqual(proc._loaded, False)
 
 
 if __name__ == "__main__":

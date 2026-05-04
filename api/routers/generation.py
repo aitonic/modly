@@ -3,12 +3,15 @@ import json
 import threading
 import traceback
 import uuid
-from typing import Dict
+from typing import Dict, Optional
+from pathlib import Path
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException, BackgroundTasks
 from services.generators.base import smooth_progress, GenerationCancelled
 
 import re as _re
 from services.generator_registry import generator_registry, WORKSPACE_DIR
+from services.apple_silicon import AppleSiliconIncompatible, ensure_apple_silicon_compatible
+from services.generation_readiness import generation_service_readiness as generation_service_ready
 from schemas.generation import JobStatus
 
 router = APIRouter(tags=["generation"])
@@ -17,12 +20,111 @@ _jobs: Dict[str, JobStatus] = {}
 _cancelled: set = set()
 _cancel_events: Dict[str, threading.Event] = {}
 
+GB = 1024 ** 3
+
+
+def available_memory_bytes() -> int:
+    try:
+        import psutil
+
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return 8 * GB
+
+
+def build_generation_params(
+    remesh: Optional[str],
+    enable_texture: Optional[bool],
+    texture_resolution: Optional[int],
+    model_params,
+) -> dict:
+    params = dict(model_params) if isinstance(model_params, dict) else {}
+    params.update({
+        "device_preference": "mps",
+        "allow_cpu_fallback": False,
+        "material_fallback_order": ["texture", "vertex_color", "material_color"],
+    })
+    if remesh is not None:
+        params["remesh"] = remesh
+    if enable_texture is not None:
+        params["enable_texture"] = enable_texture
+    if texture_resolution is not None:
+        params["texture_resolution"] = texture_resolution
+    for key in ("convert_weights", "rewrite_model_weights", "quantize_weights_for_mps"):
+        params.pop(key, None)
+    return params
+
+
+def build_generation_params_for_memory(params: dict, available_bytes: int) -> dict:
+    result = dict(params)
+    if available_bytes < 6 * GB and result.get("enable_texture"):
+        result["texture_resolution"] = min(int(result.get("texture_resolution", 512)), 512)
+    return result
+
+
+def detect_color_source(output_path: Path) -> str:
+    import numpy as np
+    import trimesh
+
+    loaded = trimesh.load(output_path, force="scene")
+    geometries = loaded.geometry.values() if hasattr(loaded, "geometry") else [loaded]
+
+    saw_material_color = False
+    for mesh in geometries:
+        visual = getattr(mesh, "visual", None)
+        if visual is None:
+            continue
+
+        material = getattr(visual, "material", None)
+        if getattr(material, "image", None) is not None:
+            return "texture"
+        if getattr(material, "baseColorTexture", None) is not None:
+            return "texture"
+        if getattr(visual, "kind", None) == "texture" and getattr(visual, "uv", None) is not None:
+            return "texture"
+
+        vertex_colors = getattr(visual, "vertex_colors", None)
+        if vertex_colors is not None and len(vertex_colors):
+            colors = np.asarray(vertex_colors)[:, :3]
+            unique = np.unique(colors, axis=0)
+            if len(unique) > 1:
+                return "vertex_color"
+            if len(unique) == 1 and _is_meaningful_uniform_color(unique[0]):
+                saw_material_color = True
+
+        face_colors = getattr(visual, "face_colors", None)
+        if face_colors is not None and len(face_colors):
+            colors = np.asarray(face_colors)[:, :3]
+            unique = np.unique(colors, axis=0)
+            if len(unique) == 1 and _is_meaningful_uniform_color(unique[0]):
+                saw_material_color = True
+
+        diffuse = getattr(material, "diffuse", None)
+        if diffuse is not None and _is_meaningful_uniform_color(np.asarray(diffuse)[:3]):
+            saw_material_color = True
+
+    return "material_color" if saw_material_color else "none"
+
+
+def safe_detect_color_source(output_path: Path) -> str:
+    try:
+        return detect_color_source(output_path)
+    except Exception:
+        return "none"
+
+
+def _is_meaningful_uniform_color(rgb) -> bool:
+    values = [int(v) for v in rgb]
+    if values in ([255, 255, 255], [102, 102, 102]):
+        return False
+    return len(set(values)) > 1
+
 
 @router.post("/from-image")
 async def generate_from_image(
     background_tasks: BackgroundTasks,
     image: UploadFile = File(...),
-    model_id: str = Form("sf3d"),
+    model_id: Optional[str] = Form(None),
     collection: str = Form("Default"),
     remesh: str = Form("quad"),
     enable_texture: bool = Form(False),
@@ -35,18 +137,43 @@ async def generate_from_image(
     if remesh not in ("quad", "triangle", "none"):
         raise HTTPException(400, "remesh must be 'quad', 'triangle', or 'none'")
 
+    if model_id is None:
+        ready, reason = generation_service_ready()
+        if not ready:
+            raise HTTPException(503, reason)
+        if available_memory_bytes() < 4 * GB:
+            raise HTTPException(503, "Not enough memory for generation")
+
     # Sanitize collection name: strip, forbid path separators and special chars
     collection = collection.strip()
     if not collection or _re.search(r'[/:*?"<>|\\]', collection):
         collection = "Default"
 
+    target_model_id = model_id
+    if target_model_id is None:
+        try:
+            target_model_id = generator_registry.active_status()["id"]
+        except Exception as e:
+            raise HTTPException(503, str(e))
+
+    try:
+        manifest = generator_registry.get_manifest(target_model_id)
+    except KeyError:
+        raise HTTPException(400, f"Unknown model ID: {target_model_id}")
+
+    try:
+        ensure_apple_silicon_compatible(manifest)
+    except AppleSiliconIncompatible as exc:
+        raise HTTPException(503, str(exc))
+
     # Verify the requested model exists in the registry
     try:
-        generator_registry.get_generator(model_id)
+        generator_registry.get_generator(target_model_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
-    generator_registry.switch_model(model_id)
+    if model_id is not None:
+        generator_registry.switch_model(target_model_id)
 
     # Parse model-specific params from JSON and merge with common fields
     try:
@@ -56,12 +183,10 @@ async def generate_from_image(
 
     job_id      = str(uuid.uuid4())
     image_bytes = await image.read()
-    full_params = {
-        "remesh":             remesh,
-        "enable_texture":     enable_texture,
-        "texture_resolution": texture_resolution,
-        **model_params,
-    }
+    full_params = build_generation_params_for_memory(
+        build_generation_params(remesh, enable_texture, texture_resolution, model_params),
+        available_memory_bytes(),
+    )
 
     job = JobStatus(job_id=job_id, status="pending", progress=0)
     _jobs[job_id] = job
@@ -162,6 +287,8 @@ async def _run_generation(job_id: str, image_bytes: bytes, params: dict, collect
 
         job.status   = "done"
         job.progress = 100
+        job.color_source = safe_detect_color_source(output_path)
+        job.device_used = params.get("device_preference")
         try:
             rel = output_path.relative_to(WORKSPACE_DIR)
             job.output_url = f"/workspace/{rel.as_posix()}"

@@ -51,6 +51,7 @@ class BaseGenerator(ABC):
         # Injected by the registry from the manifest
         self.hf_repo:          str  = ""
         self.hf_skip_prefixes: list = []
+        self.hf_include_prefixes: list = []
         self.download_check:   str  = ""   # relative path to check in model_dir
         self._params_schema:   list = []   # params declared in the manifest
 
@@ -161,10 +162,12 @@ class BaseGenerator(ABC):
         ignore = list(self.hf_skip_prefixes) + [
             "*.md", "LICENSE", "NOTICE", "Notice.txt", ".gitattributes",
         ]
+        allow = [f"{prefix}*" for prefix in self.hf_include_prefixes] or None
         snapshot_download(
             repo_id=self.hf_repo,
             local_dir=str(self.model_dir),
             ignore_patterns=ignore,
+            allow_patterns=allow,
         )
         print(f"[{self.__class__.__name__}] Download complete.")
 

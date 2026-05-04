@@ -116,6 +116,14 @@ function ModelLoadError(): JSX.Element {
   )
 }
 
+function formatColorSource(value?: string): string | null {
+  if (!value) return null
+  return value
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
 // ---------------------------------------------------------------------------
 // MeshModel
 // ---------------------------------------------------------------------------
@@ -354,6 +362,7 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS }: { l
     currentJob?.status === 'done' && currentJob.outputUrl
       ? `${apiUrl}${currentJob.outputUrl}`
       : null
+  const colorSource = formatColorSource(currentJob?.colorSource)
 
   // Reset view state when model changes
   useEffect(() => {
@@ -456,6 +465,13 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS }: { l
             <p className="text-xs text-zinc-500">
               {meshStats.triangles.toLocaleString()} tri &bull; {meshStats.vertices.toLocaleString()} verts
             </p>
+            {(colorSource || currentJob?.deviceUsed) && (
+              <p className="mt-1 text-xs text-zinc-500">
+                {colorSource && <>Asset Color: {colorSource}</>}
+                {colorSource && currentJob?.deviceUsed && <> &bull; </>}
+                {currentJob?.deviceUsed && <>Device: {currentJob.deviceUsed.toUpperCase()}</>}
+              </p>
+            )}
           </div>
         )}
 

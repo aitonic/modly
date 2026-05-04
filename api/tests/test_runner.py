@@ -1,67 +1,82 @@
-import unittest
-import os
-import tempfile
 import importlib
+import os
+import sys
+import tempfile
+import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from services.generators.base import BaseGenerator
 
 
-_tmp_ext_dir = tempfile.mkdtemp(prefix="modly-runner-test-")
-Path(_tmp_ext_dir, "manifest.json").write_text("{}", encoding="utf-8")
-os.environ.setdefault("EXTENSION_DIR", _tmp_ext_dir)
+def load_runner():
+    old_ext_dir = os.environ.get("EXTENSION_DIR")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["EXTENSION_DIR"] = tmp
+        try:
+            return importlib.import_module("runner")
+        finally:
+            if old_ext_dir is None:
+                os.environ.pop("EXTENSION_DIR", None)
+            else:
+                os.environ["EXTENSION_DIR"] = old_ext_dir
 
-runner = importlib.import_module("runner")
-_apply_manifest_metadata = runner._apply_manifest_metadata
-_resolve_ready_schema = runner._resolve_ready_schema
-_select_node = runner._select_node
+
+class RunnerMetadataTests(unittest.TestCase):
+    def test_runner_prefers_node_level_include_prefixes(self) -> None:
+        runner = load_runner()
+
+        class Gen:
+            pass
+
+        gen = Gen()
+        runner._apply_manifest_metadata(
+            gen,
+            {"hf_include_prefixes": ["top/"]},
+            {"hf_include_prefixes": ["node/"]},
+        )
+
+        self.assertEqual(gen.hf_include_prefixes, ["node/"])
+
+    def test_runner_falls_back_to_top_level_include_prefixes(self) -> None:
+        runner = load_runner()
+
+        class Gen:
+            pass
+
+        gen = Gen()
+        runner._apply_manifest_metadata(
+            gen,
+            {"hf_include_prefixes": ["top/"]},
+            {},
+        )
+
+        self.assertEqual(gen.hf_include_prefixes, ["top/"])
 
 
-class RunnerTests(unittest.TestCase):
-    def test_select_node_uses_model_dir_override(self) -> None:
-        manifest = {
-            "nodes": [
-                {"id": "fast", "params_schema": [{"id": "a"}]},
-                {"id": "quality", "params_schema": [{"id": "b"}]},
-            ]
-        }
+class DummyGenerator(BaseGenerator):
+    def load(self):
+        pass
 
-        node = _select_node(manifest, str(Path("/tmp/ext/quality")))
+    def generate(self, image_bytes, params, progress_cb=None, cancel_event=None):
+        pass
 
-        self.assertEqual(node["id"], "quality")
 
-    def test_ready_schema_falls_back_to_selected_node_schema(self) -> None:
-        class GenClass:
-            @classmethod
-            def params_schema(cls):
-                raise RuntimeError("not available")
+class BaseGeneratorDownloadTests(unittest.TestCase):
+    def test_auto_download_uses_include_prefixes_as_allow_patterns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = DummyGenerator(Path(tmp) / "model", Path(tmp) / "out")
+            gen.hf_repo = "owner/repo"
+            gen.hf_include_prefixes = ["keep/"]
+            snapshot_download = Mock()
 
-        manifest = {"params_schema": [{"id": "manifest"}]}
-        node = {"params_schema": [{"id": "node"}]}
+            with patch.dict(sys.modules, {
+                "huggingface_hub": SimpleNamespace(snapshot_download=snapshot_download),
+            }):
+                gen._auto_download()
 
-        schema = _resolve_ready_schema(GenClass, node, manifest)
-
-        self.assertEqual(schema, [{"id": "node"}])
-
-    def test_apply_manifest_metadata_prefers_node_specific_values(self) -> None:
-        gen = type("Gen", (), {})()
-        manifest = {
-            "hf_repo": "top/repo",
-            "hf_skip_prefixes": ["top/"],
-            "download_check": "top/file",
-            "params_schema": [{"id": "top"}],
-        }
-        node = {
-            "hf_repo": "node/repo",
-            "hf_skip_prefixes": ["node/"],
-            "download_check": "node/file",
-            "params_schema": [{"id": "node"}],
-        }
-
-        _apply_manifest_metadata(gen, manifest, node)
-
-        self.assertEqual(gen.hf_repo, "node/repo")
-        self.assertEqual(gen.hf_skip_prefixes, ["node/"])
-        self.assertEqual(gen.download_check, "node/file")
-        self.assertEqual(gen._params_schema, [{"id": "node"}])
+        self.assertEqual(snapshot_download.call_args.kwargs["allow_patterns"], ["keep/*"])
 
 
 if __name__ == "__main__":

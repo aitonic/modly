@@ -10,8 +10,21 @@ from urllib.request import Request, urlopen
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from services.generator_registry import generator_registry, MODELS_DIR
+from services.apple_silicon import AppleSiliconIncompatible, ensure_apple_silicon_compatible
 
 router = APIRouter(tags=["model"])
+
+
+def verify_download_check(model_dir: Path, download_check: Optional[str]) -> None:
+    if not download_check or not download_check.strip():
+        return
+
+    check_path = Path(download_check)
+    if check_path.is_absolute() or ".." in check_path.parts:
+        raise RuntimeError("unsafe download_check path")
+
+    if not (model_dir / check_path).exists():
+        raise RuntimeError(f"missing declared download_check path: {download_check}")
 
 
 @router.get("/status")
@@ -75,8 +88,8 @@ async def unload_model(model_id: str):
 
 @router.get("/hf-download")
 async def hf_download(
-    repo_id: str,
     model_id: str,
+    repo_id: Optional[str] = None,
     skip_prefixes: Optional[str] = None,
     include_prefixes: Optional[str] = None,
     token: Optional[str] = None,
@@ -95,6 +108,22 @@ async def hf_download(
     """
     import json as _json
     import os
+    try:
+        manifest = generator_registry.get_manifest(model_id)
+    except KeyError:
+        raise HTTPException(404, f"Unknown model ID: {model_id}")
+
+    try:
+        ensure_apple_silicon_compatible(manifest)
+    except AppleSiliconIncompatible as exc:
+        raise HTTPException(400, str(exc))
+    manifest_repo = manifest.get("hf_repo", "")
+    if repo_id and manifest_repo and repo_id != manifest_repo:
+        raise HTTPException(400, "repo_id must match the model registry metadata")
+    repo_id = repo_id or manifest_repo
+    if not repo_id:
+        raise HTTPException(400, f"No HuggingFace repo configured for model ID: {model_id}")
+
     dest_dir  = str(MODELS_DIR / model_id)
     # Prefer skip_prefixes passed directly from the client (authoritative, no registry dep)
     if skip_prefixes:
@@ -104,8 +133,8 @@ async def hf_download(
             skip_list = []
     else:
         try:
-            skip_list = generator_registry.get_manifest(model_id).get("hf_skip_prefixes", [])
-        except KeyError:
+            skip_list = manifest.get("hf_skip_prefixes", [])
+        except Exception:
             skip_list = []
 
     if include_prefixes:
@@ -115,13 +144,27 @@ async def hf_download(
             include_list = []
     else:
         try:
-            include_list = generator_registry.get_manifest(model_id).get("hf_include_prefixes", [])
-        except KeyError:
+            include_list = manifest.get("hf_include_prefixes", [])
+        except Exception:
             include_list = []
 
     # Token: explicit query param > env var > None
     hf_token = token or os.environ.get("HUGGING_FACE_HUB_TOKEN") or os.environ.get("HF_TOKEN") or None
 
+    return StreamingResponse(
+        stream_hf_download(repo_id, dest_dir, skip_list, include_list, manifest.get("download_check", ""), hf_token),
+        media_type="text/event-stream",
+    )
+
+
+def stream_hf_download(
+    repo_id: str,
+    dest_dir: str,
+    skip_list: list,
+    include_list: list,
+    download_check: Optional[str],
+    hf_token: Optional[str],
+):
     async def stream():
         loop = asyncio.get_running_loop()
 
@@ -131,15 +174,11 @@ async def hf_download(
         try:
             yield _fmt({"percent": 0, "status": "Listing repository files..."})
 
-            def _list_files():
-                from huggingface_hub import list_repo_files
-                return [
-                    f for f in list_repo_files(repo_id, token=hf_token)
-                    if (not include_list or any(f.startswith(p) for p in include_list))
-                    if not any(f.startswith(p) for p in skip_list)
-                ]
-
-            files = await loop.run_in_executor(None, _list_files)
+            files = await loop.run_in_executor(None, lambda: [
+                f for f in list_hf_files(repo_id, hf_token)
+                if (not include_list or any(f.startswith(p) for p in include_list))
+                if not any(f.startswith(p) for p in skip_list)
+            ])
             total = len(files)
 
             if total == 0:
@@ -147,8 +186,6 @@ async def hf_download(
                 return
 
             yield _fmt({"percent": 1, "status": f"Downloading {total} files..."})
-
-            from huggingface_hub import hf_hub_url
 
             for i, filename in enumerate(files):
                 yield _fmt({
@@ -167,18 +204,17 @@ async def hf_download(
                 def _progress(msg: dict) -> None:
                     loop.call_soon_threadsafe(queue.put_nowait, msg)
 
-                url = hf_hub_url(repo_id=repo_id, filename=filename)
                 dl_future = loop.run_in_executor(
                     None,
-                    lambda: _download_file_streamed(
-                        url=url,
-                        filename=filename,
-                        dest_dir=dest_dir,
-                        file_index=i + 1,
-                        total_files=total,
-                        base_percent=base_pct,
-                        progress_cb=_progress,
-                        token=hf_token,
+                    lambda: download_hf_file(
+                        repo_id,
+                        filename,
+                        dest_dir,
+                        i + 1,
+                        total,
+                        base_pct,
+                        _progress,
+                        hf_token,
                     ),
                 )
 
@@ -192,7 +228,6 @@ async def hf_download(
 
                 final_size = await dl_future
 
-                # Reserve 1-95 for file downloads, leave 95-100 for finalisation
                 pct = 1 + round((i + 1) / total * 94)
                 yield _fmt({
                     "percent": pct,
@@ -204,12 +239,44 @@ async def hf_download(
                     "stalledSeconds": 0,
                 })
 
+            verify_download_check(Path(dest_dir), download_check)
             yield _fmt({"percent": 100, "status": "done"})
 
         except Exception as exc:
             yield _fmt({"error": str(exc)})
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    return stream()
+
+
+def list_hf_files(repo_id: str, token: Optional[str]):
+    from huggingface_hub import list_repo_files
+
+    return list_repo_files(repo_id, token=token)
+
+
+def download_hf_file(
+    repo_id: str,
+    filename: str,
+    dest_dir: str,
+    file_index: int,
+    total_files: int,
+    base_percent: int,
+    progress_cb,
+    token: Optional[str],
+) -> int:
+    from huggingface_hub import hf_hub_url
+
+    url = hf_hub_url(repo_id=repo_id, filename=filename)
+    return _download_file_streamed(
+        url=url,
+        filename=filename,
+        dest_dir=dest_dir,
+        file_index=file_index,
+        total_files=total_files,
+        base_percent=base_percent,
+        progress_cb=progress_cb,
+        token=token,
+    )
 
 
 def _download_file_streamed(

@@ -97,20 +97,10 @@ def _discover_extensions() -> Dict[str, Tuple[type, dict]]:
 
             if nodes:
                 for node in nodes:
-                    node_manifest = {
-                        **manifest,
-                        "id":               f"{ext_id}/{node['id']}",
-                        "ext_id":           ext_id,
-                        "node_id":          node["id"],
-                        "name":             node.get("name", node["id"]),
-                        "hf_repo":          node.get("hf_repo", ""),
-                        "download_check":   node.get("download_check", ""),
-                        "hf_skip_prefixes": node.get("hf_skip_prefixes", []),
-                        "hf_include_prefixes": node.get("hf_include_prefixes", []),
-                        "params_schema":    node.get("params_schema", manifest.get("params_schema", [])),
-                        "input":            node.get("input", "image"),
-                        "output":           node.get("output", "mesh"),
-                    }
+                    node_manifest = merge_node_manifest(manifest, node)
+                    node_manifest["id"] = f"{ext_id}/{node['id']}"
+                    node_manifest["ext_id"] = ext_id
+                    node_manifest["node_id"] = node["id"]
                     full_id = f"{ext_id}/{node['id']}"
                     result[full_id] = (cls_or_None, node_manifest, ext_dir)
                     if subprocess_mode:
@@ -135,6 +125,28 @@ def _discover_extensions() -> Dict[str, Tuple[type, dict]]:
             print(f"[Registry] ERROR loading extension '{ext_dir.name}': {exc}")
 
     return result
+
+
+def merge_node_manifest(manifest: dict, node: dict) -> dict:
+    apple_silicon = {
+        **manifest.get("apple_silicon", {}),
+        **node.get("apple_silicon", {}),
+    }
+    node_manifest = {
+        **manifest,
+        "id": node["id"],
+        "name": node.get("name", node["id"]),
+        "hf_repo": node.get("hf_repo", manifest.get("hf_repo", "")),
+        "download_check": node.get("download_check", manifest.get("download_check", "")),
+        "hf_skip_prefixes": node.get("hf_skip_prefixes", manifest.get("hf_skip_prefixes", [])),
+        "hf_include_prefixes": node.get("hf_include_prefixes", manifest.get("hf_include_prefixes", [])),
+        "params_schema": node.get("params_schema", manifest.get("params_schema", [])),
+        "input": node.get("input", "image"),
+        "output": node.get("output", "mesh"),
+    }
+    if apple_silicon:
+        node_manifest["apple_silicon"] = apple_silicon
+    return node_manifest
 
 
 # ------------------------------------------------------------------ #
@@ -288,6 +300,7 @@ class GeneratorRegistry:
                 "version":     manifest.get("version", ""),
                 "vram_gb":     manifest.get("vram_gb", gen.VRAM_GB),
                 "hf_repo":     manifest.get("hf_repo", ""),
+                "apple_silicon": manifest.get("apple_silicon"),
                 "tags":        manifest.get("tags", []),
                 "downloaded":  gen.is_downloaded(),
                 "loaded":      gen.is_loaded(),

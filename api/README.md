@@ -1,38 +1,81 @@
-# Modly — FastAPI Backend
+# Modly FastAPI Backend
 
-Local Python server started and managed by Electron.
+Local backend service for Modly. On this Apple Silicon branch, the backend can be started directly and exposed as an HTTP API for pet-photo to colored-GLB generation.
 
 ## Setup
 
 ```bash
-cd api
+cd /Users/yyzhao/Documents/Code/modly/api
 python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS/Linux
 source .venv/bin/activate
-
 pip install -r requirements.txt
 ```
 
-## Run (development)
+The verified model and extension paths are outside this repo:
 
-```bash
-uvicorn main:app --host 127.0.0.1 --port 8765 --reload
+```text
+/Users/yyzhao/Documents/Modly/extensions
+/Users/yyzhao/Documents/Modly/models
+/Users/yyzhao/Documents/Modly/workspace
 ```
 
-## Key endpoints
+## Start
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/health` | Health check (used by Electron to detect readiness) |
-| GET | `/model/status` | Model download / load status |
-| GET | `/model/download` | SSE stream of download progress |
-| POST | `/generate/from-image` | Start image-to-3D job |
-| GET | `/generate/status/{job_id}` | Poll job status |
+```bash
+cd /Users/yyzhao/Documents/Code/modly/api
+EXTENSIONS_DIR=/Users/yyzhao/Documents/Modly/extensions \
+MODELS_DIR=/Users/yyzhao/Documents/Modly/models \
+WORKSPACE_DIR=/Users/yyzhao/Documents/Modly/workspace \
+./.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8765
+```
 
-## Model
+Use `http://127.0.0.1:8765` locally. Use the Mac's LAN IP and port `8765` from another machine on the same network.
 
-Default: **TripoSR** (`stabilityai/TripoSR`, ~2.4 GB)
-Downloaded on first launch to `~/.modly/models/TripoSR/`.
-To change model: edit `services/model_manager.py`.
+## Verify
+
+```bash
+curl -sS http://127.0.0.1:8765/health
+curl -sS http://127.0.0.1:8765/status/ready
+curl -sS http://127.0.0.1:8765/model/all
+```
+
+Expected readiness:
+
+```json
+{ "ready": true }
+```
+
+## Generate A Colored GLB
+
+```bash
+curl -sS \
+  -F "image=@/absolute/path/to/pet.jpg;type=image/jpeg" \
+  http://127.0.0.1:8765/generate/from-image
+```
+
+Poll status:
+
+```bash
+curl -sS http://127.0.0.1:8765/generate/status/<job_id>
+```
+
+Expected final fields:
+
+```json
+{
+  "status": "done",
+  "output_url": "/workspace/Default/model.glb",
+  "color_source": "texture",
+  "device_used": "mps"
+}
+```
+
+The returned GLB is served at:
+
+```text
+http://127.0.0.1:8765/workspace/Default/model.glb
+```
+
+## API Documentation
+
+See [../docs/backend-service-api.md](../docs/backend-service-api.md).

@@ -95,7 +95,7 @@ class PublicGenerationApiTests(unittest.TestCase):
              }), \
              patch("services.generator_registry.generator_registry.get_generator"), \
              patch("routers.generation.available_memory_bytes", return_value=8 * GB), \
-             patch("routers.generation._run_generation"):
+             patch("routers.generation._run_generation") as run_generation:
             res = TestClient(app).post(
                 "/generate/from-image",
                 files={"image": ("input.png", BytesIO(b"fake-png"), "image/png")},
@@ -103,6 +103,9 @@ class PublicGenerationApiTests(unittest.TestCase):
 
         self.assertEqual(res.status_code, 200)
         self.assertIn("job_id", res.json())
+        params = run_generation.call_args.args[2]
+        self.assertEqual(params["enable_texture"], True)
+        self.assertEqual(params["texture_resolution"], 512)
 
     def test_internal_model_id_still_selects_model(self) -> None:
         with patch("services.generator_registry.generator_registry.get_manifest", return_value={

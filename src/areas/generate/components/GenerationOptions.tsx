@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '@shared/stores/appStore'
 import { useApi } from '@shared/hooks/useApi'
-import { FieldLabel, Tooltip, ConfirmModal } from '@shared/components/ui'
+import { FieldLabel, Tooltip } from '@shared/components/ui'
 
 import type { CatalogModel } from '../models'
 
@@ -287,7 +287,6 @@ export default function GenerationOptions(): JSX.Element {
   )
 
   const isDisabled = currentJob?.status === 'uploading' || currentJob?.status === 'generating'
-  const [showTextureWarning, setShowTextureWarning] = useState(false)
 
   // ─── Dynamic params schema ─────────────────────────────────────────────────
   const [schema, setSchema] = useState<ParamSchema[]>([])
@@ -413,24 +412,18 @@ export default function GenerationOptions(): JSX.Element {
       {/* Separator */}
       <div className="flex items-center gap-2 pt-1">
         <div className="h-px flex-1 bg-zinc-800" />
-        <span className="text-xs font-semibold uppercase tracking-widest text-zinc-600">Texture</span>
+        <span className="text-xs font-semibold uppercase tracking-widest text-zinc-600">Color</span>
         <div className="h-px flex-1 bg-zinc-800" />
       </div>
 
       {/* Texture */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center w-full">
-          <span className="text-sm text-zinc-300">Generate Texture</span>
+          <span className="text-sm text-zinc-300">Colored GLB</span>
           <button
             role="checkbox"
             aria-checked={generationOptions.enableTexture}
-            onClick={() => {
-              if (!generationOptions.enableTexture) {
-                setShowTextureWarning(true)
-              } else {
-                setGenerationOptions({ enableTexture: false })
-              }
-            }}
+            onClick={() => setGenerationOptions({ enableTexture: !generationOptions.enableTexture })}
             className={`ml-2 w-9 h-5 rounded-full transition-colors relative flex-shrink-0 ${
               generationOptions.enableTexture ? 'bg-accent' : 'bg-zinc-700'
             }`}
@@ -481,19 +474,6 @@ export default function GenerationOptions(): JSX.Element {
 
     </div>
 
-    {showTextureWarning && (
-      <ConfirmModal
-        title="Texture generation is experimental"
-        description="This feature is still in development and may produce unexpected results, crash, or significantly slow down generation. Use at your own risk."
-        confirmLabel="Enable anyway"
-        cancelLabel="Cancel"
-        onConfirm={() => {
-          setGenerationOptions({ enableTexture: true })
-          setShowTextureWarning(false)
-        }}
-        onCancel={() => setShowTextureWarning(false)}
-      />
-    )}
     </>
   )
 }

@@ -16,7 +16,6 @@ Modly is a desktop application for Windows, Linux, and Apple Silicon macOS.
 
 ---
 
-
 ## Download
 
 Head to the [Releases](../../releases/latest) page to download the latest installer for Windows, Linux, or Apple Silicon macOS.
@@ -31,9 +30,45 @@ launcher.bat
 ./launcher.sh
 ```
 
----
+## Apple Silicon Backend Service
 
+This branch can run as a backend-only API service on Apple Silicon Macs. It generates colored GLB assets from pet photos using the local Hunyuan3D Mini Fast extension and MPS.
 
+Start the backend:
+
+```bash
+cd /Users/yyzhao/Documents/Code/modly/api
+EXTENSIONS_DIR=/Users/yyzhao/Documents/Modly/extensions \
+MODELS_DIR=/Users/yyzhao/Documents/Modly/models \
+WORKSPACE_DIR=/Users/yyzhao/Documents/Modly/workspace \
+./.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8765
+```
+
+Then verify:
+
+```bash
+curl -sS http://127.0.0.1:8765/health
+curl -sS http://127.0.0.1:8765/status/ready
+curl -sS http://127.0.0.1:8765/model/all
+```
+
+Generate a colored GLB:
+
+```bash
+curl -sS \
+  -F "image=@/absolute/path/to/pet.jpg;type=image/jpeg" \
+  http://127.0.0.1:8765/generate/from-image
+```
+
+Poll the returned job:
+
+```bash
+curl -sS http://127.0.0.1:8765/generate/status/<job_id>
+```
+
+Successful public generation returns `color_source: "texture"`, `device_used: "mps"`, and an `output_url` such as `/workspace/Default/model.glb`. Load `http://127.0.0.1:8765` plus `output_url` in Three.js.
+
+Full API documentation: [docs/backend-service-api.md](docs/backend-service-api.md).
 
 ## Getting started
 

@@ -89,6 +89,16 @@ class GeneratorRegistryAppleSiliconTests(unittest.TestCase):
 
         self.assertEqual(manifest["hf_include_prefixes"], ["top/"])
 
+    def test_node_manifest_preserves_texture_metadata(self) -> None:
+        from services.generator_registry import merge_node_manifest
+
+        manifest = merge_node_manifest(
+            {"texture": {"required": True, "method": "image_projection"}},
+            {"id": "node"},
+        )
+
+        self.assertEqual(manifest["texture"], {"required": True, "method": "image_projection"})
+
 
 if __name__ == "__main__":
     unittest.main()

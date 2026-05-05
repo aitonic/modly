@@ -47,7 +47,7 @@ export interface AppToast {
 const DEFAULT_OPTIONS: GenerationOptions = {
   modelId: '',
   remesh: 'quad',
-  enableTexture: false,
+  enableTexture: true,
   textureResolution: 512,
   modelParams: {},
 }

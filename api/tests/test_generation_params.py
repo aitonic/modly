@@ -1,6 +1,6 @@
 import unittest
 
-from routers.generation import build_generation_params
+from routers.generation import build_generation_params, require_textured_output
 
 
 class GenerationParamsTests(unittest.TestCase):
@@ -14,6 +14,8 @@ class GenerationParamsTests(unittest.TestCase):
 
         self.assertEqual(params["device_preference"], "mps")
         self.assertEqual(params["allow_cpu_fallback"], False)
+        self.assertEqual(params["enable_texture"], True)
+        self.assertEqual(params["texture_resolution"], 512)
 
     def test_public_generation_defaults_include_material_fallback_order(self) -> None:
         params = build_generation_params(None, None, None, {})
@@ -63,6 +65,13 @@ class GenerationParamsTests(unittest.TestCase):
 
         self.assertEqual(params["enable_texture"], True)
         self.assertEqual(params["texture_resolution"], 1024)
+
+    def test_textured_generation_requires_texture_color_source(self) -> None:
+        with self.assertRaises(RuntimeError):
+            require_textured_output({"enable_texture": True}, "none")
+
+    def test_non_texture_generation_allows_plain_output(self) -> None:
+        require_textured_output({"enable_texture": False}, "none")
 
     def test_internal_json_params_remain_type_compatible(self) -> None:
         params = build_generation_params(None, None, None, {"seed": 123})

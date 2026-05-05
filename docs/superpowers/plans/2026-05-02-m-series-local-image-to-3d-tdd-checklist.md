@@ -135,6 +135,8 @@ Update these checkboxes only after each RED -> GREEN cycle passes its listed com
 - Passed after triage: full `main.app` import smoke.
 - Passed after triage: HTTP smoke for `/health`, `/status/ready`, not-ready public generation, image-only public generation, incompatible `/model/hf-download`, and `/workspace/...` GLB serving.
 - Fixed during triage: `psutil` is now an explicit backend dependency for Generation Memory Budget; readiness/public-generation tests isolate memory state so they are not affected by current machine RAM pressure.
+- Passed real Apple Silicon smoke on 2026-05-04 with the configured `hunyuan3d-mini-fast/generate` extension and existing weights: `/status/ready` returned ready, image-only generation completed with `device_used: "mps"`, and `/workspace/Default/1777903846_91f65f5b.glb` served a valid binary GLB over HTTP.
+- Verified the external extension venv uses Apple Silicon runtime wheels: `torch.backends.mps.is_available() == True` and `torch.cuda.is_available() == False`.
 
 ## Cycle 1: Backend Apple Silicon Compatibility Gates
 
@@ -1922,3 +1924,13 @@ Manual smoke:
 11. Generated GLB reports Asset Color Source.
 12. Cancel stops active generation cleanly.
 13. No code path rewrites, converts, quantizes, or replaces downloaded model weights.
+
+2026-05-05 real Apple Silicon smoke:
+
+- Backend started with `EXTENSIONS_DIR=/Users/yyzhao/Documents/Modly/extensions`, `MODELS_DIR=/Users/yyzhao/Documents/Modly/models`, and `WORKSPACE_DIR=/Users/yyzhao/Documents/Modly/workspace`.
+- `GET /status/ready` returned `{ "ready": true }`.
+- `GET /model/all` returned active model `hunyuan3d-mini-fast/generate` with `texture.required: true` and `texture.method: "image_projection"`.
+- Image-only `POST /generate/from-image` completed job `4a5617f9-6c99-4294-8c84-14d9ff8e1643`.
+- Final job status returned `output_url: "/workspace/Default/1777941937_11d3d051.glb"`, `color_source: "texture"`, and `device_used: "mps"`.
+- Local GLB inspection returned `detect_color_source(...) == "texture"`.
+- Three.js browser smoke loaded the generated GLB with `meshes=1` and `textured=1`; screenshot: `/Users/yyzhao/Documents/Code/modly/modly-colored-glb-threejs-smoke-close.png`.

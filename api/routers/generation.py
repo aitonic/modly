@@ -44,6 +44,10 @@ def build_generation_params(
         "allow_cpu_fallback": False,
         "material_fallback_order": ["texture", "vertex_color", "material_color"],
     })
+    if enable_texture is None:
+        params["enable_texture"] = True
+    if texture_resolution is None:
+        params["texture_resolution"] = 512
     if remesh is not None:
         params["remesh"] = remesh
     if enable_texture is not None:
@@ -60,6 +64,14 @@ def build_generation_params_for_memory(params: dict, available_bytes: int) -> di
     if available_bytes < 6 * GB and result.get("enable_texture"):
         result["texture_resolution"] = min(int(result.get("texture_resolution", 512)), 512)
     return result
+
+
+def require_textured_output(params: dict, color_source: str) -> None:
+    if params.get("enable_texture") and color_source != "texture":
+        raise RuntimeError(
+            "Texture generation did not produce a textured GLB. "
+            f"Detected color_source={color_source!r}."
+        )
 
 
 def detect_color_source(output_path: Path) -> str:
@@ -127,8 +139,8 @@ async def generate_from_image(
     model_id: Optional[str] = Form(None),
     collection: str = Form("Default"),
     remesh: str = Form("quad"),
-    enable_texture: bool = Form(False),
-    texture_resolution: int = Form(1024),
+    enable_texture: Optional[bool] = Form(None),
+    texture_resolution: Optional[int] = Form(None),
     params: str = Form("{}"),
 ):
     if not image.content_type or not image.content_type.startswith("image/"):
@@ -285,9 +297,11 @@ async def _run_generation(job_id: str, image_bytes: bytes, params: dict, collect
         if job_id in _cancelled:
             return
 
+        color_source = safe_detect_color_source(output_path)
+        require_textured_output(params, color_source)
         job.status   = "done"
         job.progress = 100
-        job.color_source = safe_detect_color_source(output_path)
+        job.color_source = color_source
         job.device_used = params.get("device_preference")
         try:
             rel = output_path.relative_to(WORKSPACE_DIR)

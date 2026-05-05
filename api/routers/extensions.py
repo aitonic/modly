@@ -1,6 +1,9 @@
 import asyncio
+import json
+import platform
 import subprocess
 import sys
+from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter(tags=["extensions"])
@@ -26,7 +29,7 @@ async def setup_extension(ext_id: str):
     """
     Creates the isolated venv for an extension by running its setup.py.
     Called automatically after installing an extension from GitHub.
-    Runs setup.py with Modly's embedded Python and the detected GPU SM.
+    Runs setup.py with Modly's embedded Python and Apple Silicon accelerator info.
     """
     from services.generator_registry import EXTENSIONS_DIR
 
@@ -42,15 +45,14 @@ async def setup_extension(ext_id: str):
         # No setup.py → legacy extension, nothing to do
         return {"status": "skipped", "reason": "no setup.py"}
 
-    # Detect GPU compute capability
-    gpu_sm = _detect_gpu_sm()
+    setup_args = _setup_args(sys.executable, ext_dir)
 
     # Run setup.py using Modly's embedded Python (sys.executable)
     loop   = asyncio.get_running_loop()
     result = await loop.run_in_executor(
         None,
         lambda: subprocess.run(
-            [sys.executable, str(setup_py), sys.executable, str(ext_dir), str(gpu_sm)],
+            [sys.executable, str(setup_py), json.dumps(setup_args)],
             capture_output=True,
             text=True,
         )
@@ -61,7 +63,7 @@ async def setup_extension(ext_id: str):
 
     return {
         "status": "ok",
-        "gpu_sm": gpu_sm,
+        "accelerator": setup_args["accelerator"],
         "output": result.stdout,
     }
 
@@ -73,13 +75,14 @@ async def extension_errors():
     return generator_registry.load_errors()
 
 
-def _detect_gpu_sm() -> int:
-    """Returns GPU compute capability as integer (e.g. 86 for SM 8.6), or 0 if no GPU."""
-    try:
-        import torch
-        if torch.cuda.is_available():
-            major, minor = torch.cuda.get_device_capability(0)
-            return major * 10 + minor
-    except Exception:
-        pass
-    return 0
+def _setup_args(python_exe: str, ext_dir: Path) -> dict:
+    system = platform.system()
+    machine = platform.machine()
+    accelerator = "mps" if system == "Darwin" and machine == "arm64" else "cpu"
+    return {
+        "python_exe": python_exe,
+        "ext_dir": str(ext_dir),
+        "accelerator": accelerator,
+        "platform": system,
+        "arch": machine,
+    }

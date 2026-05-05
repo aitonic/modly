@@ -38,6 +38,21 @@ The remaining unchecked verification items in this issue draft are real-model sm
 
 Human intervention is only needed to provide or download the compatible image-to-3D extension/model weights, and any HuggingFace token required by that model. No code decision is currently blocked on product clarification.
 
+## Completion Check - 2026-05-04 Real Apple Silicon Smoke
+
+Real configured extension/model weights were provided under the local Modly data directories and the Apple Silicon smoke passed on an arm64 macOS host:
+
+- Extension: `/Users/yyzhao/Documents/Modly/extensions/modly-hunyuan3d-mini-fast-extension`
+- Configured Generation Model: `hunyuan3d-mini-fast/generate`
+- `download_check`: `hunyuan3d-dit-v2-mini-fast`
+- Verified weight file: `/Users/yyzhao/Documents/Modly/models/hunyuan3d-mini-fast/generate/hunyuan3d-dit-v2-mini-fast/model.fp16.safetensors`
+- Backend readiness passed: `GET /status/ready` returned `{ "ready": true }`.
+- Real image-only generation completed with job `3e9e75f3-a5b7-4406-8fa8-aa59df19c512`.
+- Generation status returned `status: "done"`, `progress: 100`, `device_used: "mps"`, and relative `output_url: "/workspace/Default/1777903846_91f65f5b.glb"`.
+- The returned GLB was fetched over HTTP from `/workspace/Default/1777903846_91f65f5b.glb` with `content-type: model/gltf-binary`; downloaded size was 23 MB and the binary header was valid `glTF`.
+- The extension setup path was corrected for this Apple Silicon branch: setup uses MPS-capable PyPI `torch`/`torchvision` wheels and no CUDA wheel selection.
+- The installed extension venv verified `torch.backends.mps.is_available() == True` and `torch.cuda.is_available() == False`.
+
 ## Issue 1: Backend Apple Silicon Compatibility Gates
 
 ## What to build
@@ -454,12 +469,12 @@ Expected result:
 
 Expected result:
 
-- [ ] Generated GLB appears in the Three.js viewer.
-- [ ] Viewer uses the backend URL, not a local filesystem path.
-- [ ] Mesh can rotate/zoom.
-- [ ] Mesh stats are visible.
-- [ ] Asset Color Source is visible when backend reports `color_source`.
-- [ ] Device is visible when backend reports `device_used`.
+- [x] Generated GLB appears in the Three.js viewer.
+- [x] Viewer uses the backend URL, not a local filesystem path.
+- [x] Mesh can rotate/zoom.
+- [x] Mesh stats are visible.
+- [x] Asset Color Source is visible when backend reports `color_source`.
+- [x] Device is visible when backend reports `device_used`.
 
 ## Negative compatibility smoke
 
@@ -509,8 +524,8 @@ Attach all of:
 - [ ] `/status/ready` response before generation.
 - [ ] `/generate/from-image` response.
 - [ ] final `/generate/status/<job_id>` response.
-- [ ] screenshot of Three.js viewer showing generated mesh.
-- [ ] note whether generated asset has texture, vertex color, material color, or no color.
+- [x] screenshot of Three.js viewer showing generated mesh.
+- [x] note whether generated asset has texture, vertex color, material color, or no color.
 
 ## Pass/fail rule
 

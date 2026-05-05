@@ -101,6 +101,7 @@ def _discover_extensions() -> Dict[str, Tuple[type, dict]]:
                     node_manifest["id"] = f"{ext_id}/{node['id']}"
                     node_manifest["ext_id"] = ext_id
                     node_manifest["node_id"] = node["id"]
+                    node_manifest["_ext_dir"] = ext_dir
                     full_id = f"{ext_id}/{node['id']}"
                     result[full_id] = (cls_or_None, node_manifest, ext_dir)
                     if subprocess_mode:
@@ -141,6 +142,7 @@ def merge_node_manifest(manifest: dict, node: dict) -> dict:
         "hf_skip_prefixes": node.get("hf_skip_prefixes", manifest.get("hf_skip_prefixes", [])),
         "hf_include_prefixes": node.get("hf_include_prefixes", manifest.get("hf_include_prefixes", [])),
         "params_schema": node.get("params_schema", manifest.get("params_schema", [])),
+        "texture": node.get("texture", manifest.get("texture")),
         "input": node.get("input", "image"),
         "output": node.get("output", "mesh"),
     }
@@ -301,6 +303,7 @@ class GeneratorRegistry:
                 "vram_gb":     manifest.get("vram_gb", gen.VRAM_GB),
                 "hf_repo":     manifest.get("hf_repo", ""),
                 "apple_silicon": manifest.get("apple_silicon"),
+                "texture":     manifest.get("texture"),
                 "tags":        manifest.get("tags", []),
                 "downloaded":  gen.is_downloaded(),
                 "loaded":      gen.is_loaded(),

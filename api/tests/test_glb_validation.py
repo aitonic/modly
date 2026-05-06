@@ -23,7 +23,21 @@ def export_textured_box(path: Path, image: Image.Image, *, factor=None, alpha_mo
     )
     uv = [[0, 0]] * len(mesh.vertices)
     mesh.visual = trimesh.visual.TextureVisuals(uv=uv, image=image, material=material)
-    mesh.export(path)
+    path.write_bytes(trimesh.exchange.gltf.export_glb(mesh, include_normals=False))
+
+
+def export_textured_box_with_normals(path: Path, image: Image.Image, *, factor=None, alpha_mode="BLEND") -> None:
+    mesh = trimesh.creation.box()
+    material = PBRMaterial(
+        baseColorTexture=image,
+        baseColorFactor=factor if factor is not None else [255, 255, 255, 255],
+        metallicFactor=0,
+        roughnessFactor=0.9,
+        alphaMode=alpha_mode,
+    )
+    uv = [[0, 0]] * len(mesh.vertices)
+    mesh.visual = trimesh.visual.TextureVisuals(uv=uv, image=image, material=material)
+    path.write_bytes(trimesh.exchange.gltf.export_glb(mesh, include_normals=True))
 
 
 def write_minimal_glb(path: Path, payload: dict) -> None:
@@ -47,7 +61,7 @@ class GeneratedGlbValidationTests(unittest.TestCase):
             for x in range(2):
                 for y in range(2):
                     image.putpixel((x, y), (0, 0, 0, 0))
-            export_textured_box(path, image)
+            export_textured_box_with_normals(path, image)
 
             with patch("services.glb_validation.WORKSPACE_DIR", root):
                 result = validate_generated_glb(path)
@@ -57,6 +71,24 @@ class GeneratedGlbValidationTests(unittest.TestCase):
         self.assertEqual(result.texture_has_alpha, True)
         self.assertEqual(result.alpha_source, "matting")
         self.assertEqual(result.material_alpha_mode, "BLEND")
+        self.assertEqual(result.geometry_quality, "pass")
+        self.assertEqual(result.geometry_validation["has_normals"], True)
+
+    def test_rejects_textured_mesh_without_normals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "missing-normals.glb"
+            image = Image.new("RGBA", (4, 4), (255, 0, 0, 255))
+            image.putpixel((0, 0), (0, 0, 0, 0))
+            export_textured_box(path, image)
+
+            with patch("services.glb_validation.WORKSPACE_DIR", root):
+                result = validate_generated_glb(path)
+
+        self.assertFalse(result.ok)
+        self.assertIn("generated GLB mesh is missing NORMAL attributes", result.errors)
+        self.assertEqual(result.geometry_quality, "fail")
+        self.assertEqual(result.geometry_validation["has_normals"], False)
 
     def test_rejects_rgb_black_matte_texture(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -27,6 +27,23 @@ class GenerationAdapterTests(unittest.TestCase):
         self.assertEqual(generation_input.params["preserve_black_fur"], True)
         self.assertEqual(generation_input.params["alpha_source"], "matting")
 
+    def test_prepares_shape_input_from_alpha_bbox_with_padding(self) -> None:
+        image = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        for x in range(8, 12):
+            for y in range(7, 13):
+                image.putpixel((x, y), (20, 30, 40, 255))
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+
+        generation_input = build_generation_input(output.getvalue(), {})
+        shape = Image.open(io.BytesIO(generation_input.shape_subject.bytes)).convert("RGBA")
+
+        self.assertEqual(shape.size, (512, 512))
+        self.assertEqual(shape.getpixel((0, 0))[3], 0)
+        alpha = shape.getchannel("A")
+        self.assertIsNotNone(alpha.getbbox())
+        self.assertGreater(alpha.getextrema()[1], 240)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ class GenerationParamsTests(unittest.TestCase):
         self.assertEqual(params["enable_texture"], True)
         self.assertEqual(params["texture_resolution"], 512)
         self.assertEqual(params["require_alpha_texture"], True)
+        self.assertEqual(params["complete_shape_fallback"], True)
 
     def test_public_generation_defaults_include_material_fallback_order(self) -> None:
         params = build_generation_params(None, None, None, {})

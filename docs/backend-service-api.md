@@ -58,6 +58,15 @@ The current verified model directory is:
   "texture_has_alpha": true,
   "alpha_source": "matting",
   "material_alpha_mode": "BLEND",
+  "geometry_quality": "pass",
+  "geometry_quality_score": 1.0,
+  "geometry_validation": {
+    "has_normals": true,
+    "bbox_extents": [2.0, 2.0, 0.68],
+    "degenerate_triangle_ratio": 0.0,
+    "thin_sheet_risk": false,
+    "watertight": true
+  },
   "error": null
 }
 ```
@@ -282,6 +291,15 @@ Alpha GLB material contract:
 - `metallicFactor = 0`.
 - The GLB must load from `apiBaseUrl + output_url` without extra auth or external texture fetches.
 
+Geometry quality contract:
+
+- Successful public pet outputs include `geometry_quality: "pass"` when geometry diagnostics pass.
+- `geometry_validation.has_normals` must be `true`.
+- `geometry_validation.thin_sheet_risk` must be `false`.
+- `geometry_validation.degenerate_triangle_ratio` should remain low.
+- Public pet outputs should be complete, closed 3D cutout/pillow geometry when the shape model cannot reliably reconstruct a full pet body.
+- Geometry-invalid outputs return `status: "error"`, `output_url: null`, `geometry_quality: "fail"`, and a user-actionable `error`.
+
 Automated smoke:
 
 ```bash
@@ -294,6 +312,7 @@ Browser smoke evidence from this branch:
 
 - Fixture GLB: [docs/artifacts/alpha-glb-smoke.png](artifacts/alpha-glb-smoke.png)
 - Real MPS output `/workspace/Default/1778070422_45520530.glb`: [docs/artifacts/real-alpha-glb-smoke.png](artifacts/real-alpha-glb-smoke.png)
+- Incomplete-model fix output `/workspace/Default/1778075772_a67f6588.glb`: [docs/artifacts/incomplete-model-fixed-pillow-browser.png](artifacts/incomplete-model-fixed-pillow-browser.png)
 
 ## Model APIs
 

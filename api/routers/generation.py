@@ -46,6 +46,7 @@ def build_generation_params(
         "device_preference": "mps",
         "allow_cpu_fallback": False,
         "material_fallback_order": ["texture", "vertex_color", "material_color"],
+        "complete_shape_fallback": True,
     })
     params.setdefault("require_alpha_texture", True)
     if enable_texture is None:
@@ -300,7 +301,7 @@ async def _run_generation(job_id: str, image_bytes: bytes, params: dict, collect
             None,
             lambda: run_active_generator(gen, generation_input, progress_cb, cancel_event)
                     if supports_cancel
-                    else gen.generate(generation_input.matted_subject.bytes, generation_input.params, progress_cb),
+                    else gen.generate(generation_input.shape_subject.bytes, generation_input.params, progress_cb),
         )
         params = generation_input.params
 
@@ -312,13 +313,16 @@ async def _run_generation(job_id: str, image_bytes: bytes, params: dict, collect
             if not validation.ok:
                 job.status = "error"
                 job.progress = 100
-                job.step = "Alpha validation failed"
+                job.step = "GLB validation failed"
                 job.output_url = None
                 job.color_source = validation.color_source
                 job.device_used = params.get("device_preference")
                 job.texture_has_alpha = validation.texture_has_alpha
                 job.alpha_source = validation.alpha_source
                 job.material_alpha_mode = validation.material_alpha_mode
+                job.geometry_quality = validation.geometry_quality
+                job.geometry_quality_score = validation.geometry_quality_score
+                job.geometry_validation = validation.geometry_validation
                 job.error = validation.errors[0] if validation.errors else "generated GLB failed alpha validation"
                 return
             color_source = validation.color_source
@@ -333,6 +337,9 @@ async def _run_generation(job_id: str, image_bytes: bytes, params: dict, collect
             job.texture_has_alpha = validation.texture_has_alpha
             job.alpha_source = validation.alpha_source
             job.material_alpha_mode = validation.material_alpha_mode
+            job.geometry_quality = validation.geometry_quality
+            job.geometry_quality_score = validation.geometry_quality_score
+            job.geometry_validation = validation.geometry_validation
         try:
             rel = output_path.relative_to(WORKSPACE_DIR)
             job.output_url = f"/workspace/{rel.as_posix()}"

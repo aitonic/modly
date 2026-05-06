@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel
 
 
@@ -13,4 +13,7 @@ class JobStatus(BaseModel):
     texture_has_alpha: Optional[bool] = None
     alpha_source: Optional[str] = None
     material_alpha_mode: Optional[str] = None
+    geometry_quality: Optional[str] = None
+    geometry_quality_score: Optional[float] = None
+    geometry_validation: Optional[dict[str, Any]] = None
     error: Optional[str] = None

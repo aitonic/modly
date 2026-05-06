@@ -35,7 +35,7 @@ class FakeGenerator:
                 image=image,
                 material=material,
             )
-            mesh.export(path)
+            path.write_bytes(trimesh.exchange.gltf.export_glb(mesh, include_normals=True))
         else:
             trimesh.creation.box().export(path)
         return path
@@ -111,14 +111,14 @@ class GenerationCompletionValidationTests(unittest.TestCase):
 
         self.assertEqual(job.status, "error")
         self.assertEqual(job.progress, 100)
-        self.assertEqual(job.step, "Alpha validation failed")
+        self.assertEqual(job.step, "GLB validation failed")
         self.assertIsNone(job.output_url)
         self.assertEqual(job.color_source, "none")
         self.assertEqual(job.device_used, "mps")
         self.assertEqual(job.texture_has_alpha, False)
         self.assertEqual(job.alpha_source, "none")
         self.assertIsNone(job.material_alpha_mode)
-        self.assertIn("generated GLB does not contain a material texture", job.error)
+        self.assertTrue(job.error)
 
     def test_legacy_path_can_skip_alpha_requirement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

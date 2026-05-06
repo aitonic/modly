@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "file": "1778075772_a67f6588.glb",
+  "meshes": 1,
+  "texturedMaterials": 1,
+  "transparentMaterials": 1,
+  "finiteBounds": true,
+  "materialTypes": [
+    "MeshStandardMaterial"
+  ],
+  "nonblankCanvasProxy": true
+}

@@ -17,6 +17,9 @@ class GeneratedGlbValidationResult:
     texture_has_alpha: bool = False
     alpha_source: str = "none"
     material_alpha_mode: Optional[str] = None
+    geometry_quality: str = "fail"
+    geometry_quality_score: float = 0.0
+    geometry_validation: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
 
@@ -36,7 +39,7 @@ def validate_generated_glb(path: Path) -> GeneratedGlbValidationResult:
     gltf_json = _read_glb_json(path)
     if not gltf_json.get("meshes"):
         errors.append("generated GLB does not contain a mesh")
-    _validate_geometry(path, errors)
+    geometry_validation = _validate_geometry(path, gltf_json, errors)
 
     materials_json = gltf_json.get("materials") or []
     material_alpha_mode = _first_alpha_mode(materials_json)
@@ -45,7 +48,7 @@ def validate_generated_glb(path: Path) -> GeneratedGlbValidationResult:
     texture_images = _load_texture_images(path)
     if not texture_images:
         errors.append("generated GLB does not contain a material texture")
-        return _result(errors, material_alpha_mode=material_alpha_mode)
+        return _result(errors, material_alpha_mode=material_alpha_mode, geometry_validation=geometry_validation)
 
     alpha_errors = []
     for image in texture_images:
@@ -57,18 +60,27 @@ def validate_generated_glb(path: Path) -> GeneratedGlbValidationResult:
                 texture_has_alpha=True,
                 alpha_source="matting",
                 material_alpha_mode=material_alpha_mode,
+                geometry_quality="pass" if not errors else "fail",
+                geometry_quality_score=1.0 if not errors else 0.0,
+                geometry_validation=geometry_validation,
                 errors=errors,
             )
         alpha_errors.append(alpha_status)
 
     errors.extend(alpha_errors[:1])
-    return _result(errors, color_source="texture", material_alpha_mode=material_alpha_mode)
+    return _result(
+        errors,
+        color_source="texture",
+        material_alpha_mode=material_alpha_mode,
+        geometry_validation=geometry_validation,
+    )
 
 
 def _result(
     errors: list[str],
     color_source: str = "none",
     material_alpha_mode: Optional[str] = None,
+    geometry_validation: Optional[dict] = None,
 ) -> GeneratedGlbValidationResult:
     return GeneratedGlbValidationResult(
         ok=False,
@@ -76,6 +88,9 @@ def _result(
         texture_has_alpha=False,
         alpha_source="none",
         material_alpha_mode=material_alpha_mode,
+        geometry_quality="fail",
+        geometry_quality_score=0.0,
+        geometry_validation=geometry_validation or {},
         errors=errors,
     )
 
@@ -123,36 +138,83 @@ def _validate_material_factors(materials: list[dict], errors: list[str]) -> None
             errors.append("material roughnessFactor is too low for stable mobile lighting")
 
 
-def _validate_geometry(path: Path, errors: list[str]) -> None:
+def _validate_geometry(path: Path, gltf_json: dict, errors: list[str]) -> dict:
     import trimesh
+
+    diagnostics = {
+        "has_normals": _has_primitive_attribute(gltf_json, "NORMAL"),
+        "bbox_extents": None,
+        "degenerate_triangle_ratio": None,
+        "thin_sheet_risk": None,
+        "watertight": None,
+    }
+    if not diagnostics["has_normals"]:
+        errors.append("generated GLB mesh is missing NORMAL attributes")
 
     try:
         loaded = trimesh.load(path, force="scene")
     except Exception as exc:
         errors.append(f"generated GLB geometry is not loadable: {exc}")
-        return
+        return diagnostics
 
     geometries = list(loaded.geometry.values()) if hasattr(loaded, "geometry") else [loaded]
     meshes = [mesh for mesh in geometries if hasattr(mesh, "vertices") and len(mesh.vertices)]
     if not meshes:
-        return
+        return diagnostics
 
     bounds = np.array([mesh.bounds for mesh in meshes if getattr(mesh, "bounds", None) is not None])
     if bounds.size == 0 or not np.all(np.isfinite(bounds)):
         errors.append("generated GLB has invalid bounds")
-        return
+        return diagnostics
 
     scene_min = bounds[:, 0, :].min(axis=0)
     scene_max = bounds[:, 1, :].max(axis=0)
     extents = scene_max - scene_min
+    diagnostics["bbox_extents"] = [float(v) for v in extents]
     if not np.any(extents > 1e-6):
         errors.append("generated GLB has zero-size bounds")
+    positive_extents = extents[extents > 1e-6]
+    if len(positive_extents) >= 3:
+        thin_ratio = float(positive_extents.min() / positive_extents.max())
+        diagnostics["thin_sheet_risk"] = thin_ratio < 0.08
+        if diagnostics["thin_sheet_risk"]:
+            errors.append("generated GLB has thin-sheet geometry risk")
 
+    degenerate_faces = 0
+    total_faces = 0
+    watertight_values = []
     for mesh in meshes:
         visual = getattr(mesh, "visual", None)
         if getattr(visual, "kind", None) == "texture" and getattr(visual, "uv", None) is None:
             errors.append("generated GLB texture is missing UV coordinates")
             break
+        faces = getattr(mesh, "faces", None)
+        if faces is not None:
+            total_faces += len(faces)
+            triangles = getattr(mesh, "triangles", None)
+            if triangles is not None and len(triangles):
+                areas = np.linalg.norm(
+                    np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]),
+                    axis=1,
+                ) * 0.5
+                degenerate_faces += int((areas < 1e-12).sum())
+        watertight_values.append(bool(getattr(mesh, "is_watertight", False)))
+    if total_faces:
+        ratio = float(degenerate_faces / total_faces)
+        diagnostics["degenerate_triangle_ratio"] = ratio
+        if ratio > 0.01:
+            errors.append("generated GLB has too many degenerate triangles")
+    if watertight_values:
+        diagnostics["watertight"] = all(watertight_values)
+    return diagnostics
+
+
+def _has_primitive_attribute(gltf_json: dict, name: str) -> bool:
+    for mesh in gltf_json.get("meshes") or []:
+        for primitive in mesh.get("primitives") or []:
+            if name in (primitive.get("attributes") or {}):
+                return True
+    return False
 
 
 def _load_texture_images(path: Path) -> list[Image.Image]:

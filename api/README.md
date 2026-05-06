@@ -66,9 +66,14 @@ Expected final fields:
   "status": "done",
   "output_url": "/workspace/Default/model.glb",
   "color_source": "texture",
-  "device_used": "mps"
+  "device_used": "mps",
+  "texture_has_alpha": true,
+  "alpha_source": "matting",
+  "material_alpha_mode": "BLEND"
 }
 ```
+
+Public pet generation requires real texture alpha by default. Black matte, white matte, mask-color-only, missing-texture, or darkened-material GLBs fail with `status: "error"`, `step: "Alpha validation failed"`, and no `output_url`.
 
 The returned GLB is served at:
 

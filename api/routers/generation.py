@@ -12,6 +12,9 @@ import re as _re
 from services.generator_registry import generator_registry, WORKSPACE_DIR
 from services.apple_silicon import AppleSiliconIncompatible, ensure_apple_silicon_compatible
 from services.generation_readiness import generation_service_readiness as generation_service_ready
+from services.generation_adapter import build_generation_input, run_active_generator
+from services.glb_validation import validate_generated_glb
+from services.image_preprocessing import normalize_uploaded_image
 from schemas.generation import JobStatus
 
 router = APIRouter(tags=["generation"])
@@ -44,6 +47,7 @@ def build_generation_params(
         "allow_cpu_fallback": False,
         "material_fallback_order": ["texture", "vertex_color", "material_color"],
     })
+    params.setdefault("require_alpha_texture", True)
     if enable_texture is None:
         params["enable_texture"] = True
     if texture_resolution is None:
@@ -195,6 +199,10 @@ async def generate_from_image(
 
     job_id      = str(uuid.uuid4())
     image_bytes = await image.read()
+    try:
+        normalized_image = normalize_uploaded_image(image_bytes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     full_params = build_generation_params_for_memory(
         build_generation_params(remesh, enable_texture, texture_resolution, model_params),
         available_memory_bytes(),
@@ -204,7 +212,7 @@ async def generate_from_image(
     _jobs[job_id] = job
     _cancel_events[job_id] = threading.Event()
 
-    background_tasks.add_task(_run_generation, job_id, image_bytes, full_params, collection)
+    background_tasks.add_task(_run_generation, job_id, normalized_image.bytes, full_params, collection)
 
     return {"job_id": job_id}
 
@@ -286,23 +294,45 @@ async def _run_generation(job_id: str, image_bytes: bytes, params: dict, collect
 
         cancel_event = _cancel_events.get(job_id)
         import inspect
+        generation_input = build_generation_input(image_bytes, params)
         supports_cancel = "cancel_event" in inspect.signature(gen.generate).parameters
         output_path = await loop.run_in_executor(
             None,
-            lambda: gen.generate(image_bytes, params, progress_cb, cancel_event)
+            lambda: run_active_generator(gen, generation_input, progress_cb, cancel_event)
                     if supports_cancel
-                    else gen.generate(image_bytes, params, progress_cb),
+                    else gen.generate(generation_input.matted_subject.bytes, generation_input.params, progress_cb),
         )
+        params = generation_input.params
 
         if job_id in _cancelled:
             return
 
-        color_source = safe_detect_color_source(output_path)
+        validation = validate_generated_glb(output_path) if params.get("require_alpha_texture", True) else None
+        if validation is not None:
+            if not validation.ok:
+                job.status = "error"
+                job.progress = 100
+                job.step = "Alpha validation failed"
+                job.output_url = None
+                job.color_source = validation.color_source
+                job.device_used = params.get("device_preference")
+                job.texture_has_alpha = validation.texture_has_alpha
+                job.alpha_source = validation.alpha_source
+                job.material_alpha_mode = validation.material_alpha_mode
+                job.error = validation.errors[0] if validation.errors else "generated GLB failed alpha validation"
+                return
+            color_source = validation.color_source
+        else:
+            color_source = safe_detect_color_source(output_path)
         require_textured_output(params, color_source)
         job.status   = "done"
         job.progress = 100
         job.color_source = color_source
         job.device_used = params.get("device_preference")
+        if validation is not None:
+            job.texture_has_alpha = validation.texture_has_alpha
+            job.alpha_source = validation.alpha_source
+            job.material_alpha_mode = validation.material_alpha_mode
         try:
             rel = output_path.relative_to(WORKSPACE_DIR)
             job.output_url = f"/workspace/{rel.as_posix()}"

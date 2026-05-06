@@ -22,6 +22,9 @@ export interface GenerationJob {
   originalOutputUrl?: string   // mesh URL before any optimization
   colorSource?: string
   deviceUsed?: string
+  textureHasAlpha?: boolean
+  alphaSource?: string
+  materialAlphaMode?: string
   thumbnailUrl?: string
   modelId?: string             // model used for this generation
   originalTriangles?: number   // polygon count of the original mesh

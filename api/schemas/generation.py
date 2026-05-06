@@ -10,4 +10,7 @@ class JobStatus(BaseModel):
     output_url: Optional[str] = None
     color_source: Optional[str] = None
     device_used: Optional[str] = None
+    texture_has_alpha: Optional[bool] = None
+    alpha_source: Optional[str] = None
+    material_alpha_mode: Optional[str] = None
     error: Optional[str] = None

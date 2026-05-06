@@ -6,10 +6,17 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from routers import generation, workspace
 
 GB = 1024 ** 3
+
+
+def png_bytes() -> bytes:
+    buf = BytesIO()
+    Image.new("RGBA", (1, 1), (255, 0, 0, 255)).save(buf, format="PNG")
+    return buf.getvalue()
 
 
 app = FastAPI()
@@ -28,6 +35,26 @@ class PublicGenerationApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 503)
         self.assertIn("weights missing", res.json()["detail"])
 
+    def test_generation_rejects_invalid_image_bytes_after_readiness(self) -> None:
+        with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
+             patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("services.generator_registry.generator_registry.get_manifest", return_value={
+                 "id": "mac/image-to-glb",
+             }), \
+             patch("services.generator_registry.generator_registry.get_generator"), \
+             patch("routers.generation.available_memory_bytes", return_value=8 * GB):
+            res = TestClient(app).post(
+                "/generate/from-image",
+                files={"image": ("input.png", BytesIO(b"fake-png"), "image/png")},
+            )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("valid image", res.json()["detail"])
+
     def test_image_only_generation_uses_configured_active_model(self) -> None:
         with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
              patch("services.generator_registry.generator_registry.active_status", return_value={
@@ -44,7 +71,7 @@ class PublicGenerationApiTests(unittest.TestCase):
              patch("routers.generation._run_generation"):
             res = TestClient(app).post(
                 "/generate/from-image",
-                files={"image": ("input.png", BytesIO(b"fake-png"), "image/png")},
+                files={"image": ("input.png", BytesIO(png_bytes()), "image/png")},
             )
 
         self.assertEqual(res.status_code, 200)
@@ -98,7 +125,7 @@ class PublicGenerationApiTests(unittest.TestCase):
              patch("routers.generation._run_generation") as run_generation:
             res = TestClient(app).post(
                 "/generate/from-image",
-                files={"image": ("input.png", BytesIO(b"fake-png"), "image/png")},
+                files={"image": ("input.png", BytesIO(png_bytes()), "image/png")},
             )
 
         self.assertEqual(res.status_code, 200)
@@ -117,7 +144,7 @@ class PublicGenerationApiTests(unittest.TestCase):
             res = TestClient(app).post(
                 "/generate/from-image",
                 data={"model_id": "mac/alternate"},
-                files={"image": ("input.png", BytesIO(b"fake-png"), "image/png")},
+                files={"image": ("input.png", BytesIO(png_bytes()), "image/png")},
             )
 
         self.assertEqual(res.status_code, 200)

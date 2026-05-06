@@ -82,8 +82,8 @@ class BaseGenerator(ABC):
         gc.collect()
         try:
             import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
         except ImportError:
             pass
         # Force the OS to reclaim unused memory from this process

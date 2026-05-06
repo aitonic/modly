@@ -29,9 +29,15 @@ test('normalizeJobStatus maps backend color and device fields for the app store'
     output_url: '/workspace/out.glb',
     color_source: 'vertex_color',
     device_used: 'mps',
+    texture_has_alpha: true,
+    alpha_source: 'matting',
+    material_alpha_mode: 'BLEND',
   })
 
   assert.equal(result.outputUrl, '/workspace/out.glb')
   assert.equal(result.colorSource, 'vertex_color')
   assert.equal(result.deviceUsed, 'mps')
+  assert.equal(result.textureHasAlpha, true)
+  assert.equal(result.alphaSource, 'matting')
+  assert.equal(result.materialAlphaMode, 'BLEND')
 })

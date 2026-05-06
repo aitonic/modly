@@ -16,6 +16,7 @@ class GenerationParamsTests(unittest.TestCase):
         self.assertEqual(params["allow_cpu_fallback"], False)
         self.assertEqual(params["enable_texture"], True)
         self.assertEqual(params["texture_resolution"], 512)
+        self.assertEqual(params["require_alpha_texture"], True)
 
     def test_public_generation_defaults_include_material_fallback_order(self) -> None:
         params = build_generation_params(None, None, None, {})
@@ -77,6 +78,11 @@ class GenerationParamsTests(unittest.TestCase):
         params = build_generation_params(None, None, None, {"seed": 123})
 
         self.assertEqual(params["seed"], 123)
+
+    def test_internal_json_params_can_disable_alpha_requirement(self) -> None:
+        params = build_generation_params(None, None, None, {"require_alpha_texture": False})
+
+        self.assertEqual(params["require_alpha_texture"], False)
 
 
 if __name__ == "__main__":

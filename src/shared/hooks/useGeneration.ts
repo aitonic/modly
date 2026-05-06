@@ -82,6 +82,9 @@ export function useGeneration() {
           originalOutputUrl: result.outputUrl,
           colorSource: result.colorSource,
           deviceUsed: result.deviceUsed,
+          textureHasAlpha: result.textureHasAlpha,
+          alphaSource: result.alphaSource,
+          materialAlphaMode: result.materialAlphaMode,
         })
         if (result.outputUrl) pushMeshUrl(result.outputUrl)
         break

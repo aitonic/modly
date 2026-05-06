@@ -66,7 +66,13 @@ Poll the returned job:
 curl -sS http://127.0.0.1:8765/generate/status/<job_id>
 ```
 
-Successful public generation returns `color_source: "texture"`, `device_used: "mps"`, and an `output_url` such as `/workspace/Default/model.glb`. Load `http://127.0.0.1:8765` plus `output_url` in Three.js.
+Successful public generation returns `color_source: "texture"`, `device_used: "mps"`, `texture_has_alpha: true`, `material_alpha_mode: "BLEND"`, and an `output_url` such as `/workspace/Default/model.glb`. Load `http://127.0.0.1:8765` plus `output_url` in Three.js. Public pet generation requires a real alpha texture; black or white matte GLBs fail validation before `status: "done"`.
+
+Alpha GLB smoke:
+
+```bash
+npm run smoke:alpha-glb -- --glb /absolute/path/to/generated.glb --report /tmp/modly-alpha-glb-smoke.json
+```
 
 Full API documentation: [docs/backend-service-api.md](docs/backend-service-api.md).
 

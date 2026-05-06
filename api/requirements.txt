@@ -3,6 +3,7 @@ fastapi==0.115.6
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 psutil>=5.9.0
+pillow>=10.0.0
 
 # Mesh processing (optimize + export endpoints)
 trimesh>=4.5.0

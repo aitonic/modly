@@ -55,6 +55,9 @@ The current verified model directory is:
   "output_url": "/workspace/Default/1777941937_11d3d051.glb",
   "color_source": "texture",
   "device_used": "mps",
+  "texture_has_alpha": true,
+  "alpha_source": "matting",
+  "material_alpha_mode": "BLEND",
   "error": null
 }
 ```
@@ -68,7 +71,25 @@ The current verified model directory is:
 - `material_color`: GLB has a meaningful material color.
 - `none`: no meaningful color was detected.
 
-On this branch, public pet generation expects `color_source: "texture"` and `device_used: "mps"`.
+On this branch, public pet generation expects `color_source: "texture"`, `device_used: "mps"`, `texture_has_alpha: true`, and `material_alpha_mode: "BLEND"` or `"MASK"`.
+
+Alpha validation failure response:
+
+```json
+{
+  "job_id": "4a5617f9-6c99-4294-8c84-14d9ff8e1643",
+  "status": "error",
+  "progress": 100,
+  "step": "Alpha validation failed",
+  "output_url": null,
+  "color_source": "texture",
+  "device_used": "mps",
+  "texture_has_alpha": false,
+  "alpha_source": "none",
+  "material_alpha_mode": null,
+  "error": "texture image has no alpha channel"
+}
+```
 
 ## Health
 
@@ -121,6 +142,7 @@ For public callers, send only `image`. Defaults are M-series safe:
 - `material_fallback_order: ["texture", "vertex_color", "material_color"]`
 
 If texture generation is requested but the output GLB is not textured, the job fails instead of returning a gray mesh.
+Public pet generation also behaves as if `params.require_alpha_texture` is true. A GLB with a black matte, white matte, mask-color-only background, missing texture, dark material factor, or unusable alpha fails before status can become `done`.
 
 Request:
 
@@ -141,6 +163,18 @@ Optional multipart fields:
 | `enable_texture` | boolean | `true` | Public callers should keep default. |
 | `texture_resolution` | integer | `512` | Capped to `512` when available memory is below 6 GB. |
 | `params` | JSON string | `{}` | Model-specific params. |
+
+Supported optional `params` keys for the alpha contract:
+
+```json
+{
+  "subject_prompt": "single small dog, white fur with black patches",
+  "preserve_black_fur": true,
+  "require_alpha_texture": true
+}
+```
+
+These fields are optional. LLM or vision metadata can help generation prompts, but segmentation or matting still owns alpha. Public callers may continue to send only `image=@...`.
 
 Response:
 
@@ -189,6 +223,9 @@ Done response:
   "output_url": "/workspace/Default/1777941937_11d3d051.glb",
   "color_source": "texture",
   "device_used": "mps",
+  "texture_has_alpha": true,
+  "alpha_source": "matting",
+  "material_alpha_mode": "BLEND",
   "error": null
 }
 ```
@@ -234,6 +271,29 @@ loader.load(`${apiBaseUrl}${job.output_url}`, (gltf) => {
   scene.add(gltf.scene)
 })
 ```
+
+Alpha GLB material contract:
+
+- The visible pet material uses `baseColorTexture`.
+- The embedded texture is alpha-capable, currently PNG RGBA.
+- `baseColorFactor` is neutral white and must not darken the texture.
+- `alphaMode` is `BLEND` for soft edges or `MASK` for hard cutouts.
+- `roughnessFactor >= 0.75`.
+- `metallicFactor = 0`.
+- The GLB must load from `apiBaseUrl + output_url` without extra auth or external texture fetches.
+
+Automated smoke:
+
+```bash
+npm run smoke:alpha-glb -- --glb /absolute/path/to/generated.glb --report /tmp/modly-alpha-glb-smoke.json
+```
+
+The smoke uses Three.js `GLTFLoader` to verify the GLB has meshes, textured material, transparent material state, finite bounds, and a loadable scene graph. The backend unit tests additionally decode texture alpha and reject matte-only RGB outputs.
+
+Browser smoke evidence from this branch:
+
+- Fixture GLB: [docs/artifacts/alpha-glb-smoke.png](artifacts/alpha-glb-smoke.png)
+- Real MPS output `/workspace/Default/1778070422_45520530.glb`: [docs/artifacts/real-alpha-glb-smoke.png](artifacts/real-alpha-glb-smoke.png)
 
 ## Model APIs
 

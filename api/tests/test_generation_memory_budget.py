@@ -4,11 +4,18 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from routers import generation, status
 from routers.generation import available_memory_bytes, build_generation_params_for_memory
 
 GB = 1024 ** 3
+
+
+def png_bytes() -> bytes:
+    buf = BytesIO()
+    Image.new("RGBA", (1, 1), (255, 0, 0, 255)).save(buf, format="PNG")
+    return buf.getvalue()
 
 app = FastAPI()
 app.include_router(generation.router, prefix="/generate")
@@ -39,10 +46,10 @@ class GenerationMemoryBudgetTests(unittest.TestCase):
                  "id": "mac/image-to-glb",
              }), \
              patch("services.generator_registry.generator_registry.get_generator"), \
-             patch("routers.generation._run_generation"):
+            patch("routers.generation._run_generation"):
             res = TestClient(app).post(
                 "/generate/from-image",
-                files={"image": ("input.png", BytesIO(b"fake-png"), "image/png")},
+                files={"image": ("input.png", BytesIO(png_bytes()), "image/png")},
             )
 
         self.assertEqual(res.status_code, 200)

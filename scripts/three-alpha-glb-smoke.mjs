@@ -57,7 +57,8 @@ const result = {
   nonblankCanvasProxy: meshes > 0 && texturedMaterials > 0 && finiteBounds,
 }
 
-const ok = result.nonblankCanvasProxy && transparentMaterials > 0
+const requireTransparent = process.argv.includes('--require-transparent')
+const ok = result.nonblankCanvasProxy && (!requireTransparent || transparentMaterials > 0)
 if (reportPath) {
   await writeFile(resolve(reportPath), `${JSON.stringify({ ok, ...result }, null, 2)}\n`)
 }

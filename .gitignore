@@ -11,6 +11,7 @@ api/__pycache__/
 api/**/__pycache__/
 api/*.pyc
 api/**/*.pyc
+api/**/*.so
 api/.venv/
 api/venv/
 

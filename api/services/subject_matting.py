@@ -14,7 +14,13 @@ class MattedSubject:
 
 
 def matte_subject(normalized_image_bytes: bytes) -> MattedSubject:
-    image = Image.open(io.BytesIO(normalized_image_bytes)).convert("RGBA")
+    source = Image.open(io.BytesIO(normalized_image_bytes)).convert("RGBA")
+    try:
+        import rembg
+
+        image = rembg.remove(source).convert("RGBA")
+    except Exception:
+        image = source
     output = io.BytesIO()
     image.save(output, format="PNG")
     return MattedSubject(

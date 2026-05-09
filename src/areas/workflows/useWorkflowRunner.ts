@@ -4,6 +4,7 @@ import { useAppStore } from '@shared/stores/appStore'
 import type { Workflow, WFNode, WFEdge } from '@shared/types/electron.d'
 import { getWorkflowExtension } from './mockExtensions'
 import type { WorkflowExtension } from './mockExtensions'
+import { buildWorkflowGenerationFormData } from './generationFormData'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -175,14 +176,11 @@ export function useWorkflowRunner(allExtensions: WorkflowExtension[]) {
           )
           const effectiveParams = { ...schemaDefaults, ...(node.data.params ?? {}) }
 
-          const fd = new FormData()
-          fd.append('image', blob, fname)
-          fd.append('model_id', node.data.extensionId ?? '')
-          fd.append('collection', 'Workflows')
-          fd.append('remesh', 'none')
-          fd.append('enable_texture', 'false')
-          fd.append('texture_resolution', '1024')
-          fd.append('params', JSON.stringify({ ...effectiveParams, ...extraParams }))
+          const fd = buildWorkflowGenerationFormData({
+            image: { blob, filename: fname },
+            modelId: node.data.extensionId ?? '',
+            params: { ...effectiveParams, ...extraParams },
+          })
 
           setRunState((s) => ({ ...s, blockProgress: 5, blockStep: 'Submitting to model…' }))
 

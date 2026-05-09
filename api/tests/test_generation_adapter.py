@@ -18,7 +18,7 @@ class GenerationAdapterTests(unittest.TestCase):
     def test_adds_alpha_and_semantic_params_without_model_details(self) -> None:
         generation_input = build_generation_input(
             rgba_png_bytes(),
-            {"require_alpha_texture": True, "subject_prompt": "black cat"},
+            {"require_alpha_texture": True, "subject_prompt": "black cat", "validate_source_suitability": False},
         )
 
         self.assertEqual(generation_input.matted_subject.mode, "RGBA")
@@ -35,7 +35,7 @@ class GenerationAdapterTests(unittest.TestCase):
         output = io.BytesIO()
         image.save(output, format="PNG")
 
-        generation_input = build_generation_input(output.getvalue(), {})
+        generation_input = build_generation_input(output.getvalue(), {"validate_source_suitability": False})
         shape = Image.open(io.BytesIO(generation_input.shape_subject.bytes)).convert("RGBA")
 
         self.assertEqual(shape.size, (512, 512))

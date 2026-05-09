@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('electron', {
   fs: {
     selectImage:       (): Promise<string | null> =>
       ipcRenderer.invoke('fs:selectImage'),
+    selectImages:      (): Promise<string[]> =>
+      ipcRenderer.invoke('fs:selectImages'),
     selectMeshFile:    (): Promise<string | null> =>
       ipcRenderer.invoke('fs:selectMeshFile'),
     saveModel:         (defaultName: string): Promise<string | null> =>

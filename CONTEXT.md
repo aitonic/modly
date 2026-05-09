@@ -12,9 +12,57 @@ _Avoid_: M Series Local Image To 3D, Apple Silicon-only mode, single-image-to-co
 The colored `.glb` file produced by a local generation task and shown/exported by Modly.
 _Avoid_: model, mesh, output file.
 
+**Generated GLB Geometry Mode**:
+The product shape strategy used by a **Generated GLB Asset**.
+_Avoid_: model type, fallback type, shape mode.
+
+**Complete Pet Cutout Asset**:
+A **Generated GLB Asset** that presents the source pet as a complete colored 3D cutout or pillow-like object.
+_Avoid_: fake 3D, billboard, fallback model.
+
+**Reconstructed Pet Body Asset**:
+A **Generated GLB Asset** that attempts an anatomical pet-shaped 3D body from a source image.
+_Avoid_: real model, full model, perfect 3D.
+
 **Asset Color Source**:
 The source of visible color in a **Generated GLB Asset**.
 _Avoid_: material mode, view mode.
+
+**Visual Completeness Validation**:
+The backend-owned render-based acceptance check that decides whether a **Generated GLB Asset** may be returned as a successful public generation result.
+_Avoid_: screenshot check, geometry check, viewer smoke.
+
+**Source Photo Suitability**:
+The backend decision that a source photo is likely to produce an acceptable **Generated GLB Asset** before expensive generation starts.
+_Avoid_: image quality, photo score, prompt quality.
+
+**Source View**:
+One submitted pet photo used as evidence for a generation task.
+_Avoid_: image slot, extra photo, camera.
+
+**Multi-View Source Set**:
+A group of **Source View** values submitted for one generation task to provide more shape and texture evidence than a single photo.
+_Avoid_: image batch, photo gallery, multiple uploads.
+
+**Prepared Source View**:
+A **Source View** after backend matting, subject crop, square padding, resizing, and suitability scoring.
+_Avoid_: processed image, normalized image, preprocessed view.
+
+**Source View Label**:
+The optional user or backend hint for the approximate pet angle of a **Source View**, such as front, left, right, back, or three-quarter.
+_Avoid_: camera pose, view mode.
+
+**View Coverage Validation**:
+The backend decision that a **Multi-View Source Set** has enough distinct pet-view evidence to attempt multi-view reconstruction.
+_Avoid_: multi-image quality, view score, duplicate check.
+
+**Multi-View Reconstruction Path**:
+The Apple Silicon inference path that uses a **Multi-View Source Set** as reconstruction evidence for one **Generated GLB Asset**.
+_Avoid_: multi-image mode, batch generation, SF3D rerun.
+
+**Candidate Generated GLB Asset**:
+One attempted **Generated GLB Asset** produced during multi-candidate generation before final selection.
+_Avoid_: temporary model, draft mesh, intermediate output.
 
 **Apple Silicon Compatibility**:
 Whether an extension node can run in **Apple Silicon Local Image-to-3D**.
@@ -66,6 +114,19 @@ _Avoid_: local filesystem path, workspace path when talking to frontend clients.
 - **Apple Silicon Local Image-to-3D** runs on the **Apple Silicon Backend**.
 - **Apple Silicon Local Image-to-3D** uses the **Configured Generation Model**.
 - **Apple Silicon Local Image-to-3D** produces one **Generated GLB Asset**.
+- A **Generated GLB Asset** has one **Generated GLB Geometry Mode**.
+- A **Generated GLB Geometry Mode** is either **Reconstructed Pet Body Asset** or a non-final cutout preview for this pass.
+- A **Complete Pet Cutout Asset** is not accepted as the final public output when it remains sheet-like or cutout-only.
+- A **Reconstructed Pet Body Asset** requires **Visual Completeness Validation** before it may become `done`.
+- **Visual Completeness Validation** runs on rendered views of the **Generated GLB Asset**, not only on static mesh metadata.
+- **Source Photo Suitability** may reject an input before generation when the photo is outside the reliable envelope.
+- A **Multi-View Source Set** contains two or more **Source View** values for one generation task.
+- A **Prepared Source View** remains traceable to its original **Source View**.
+- A **Source View Label** is a hint, not proof of camera pose.
+- **View Coverage Validation** rejects duplicate or insufficient **Source View** evidence before expensive multi-view inference.
+- The **Multi-View Reconstruction Path** must use true multi-view fusion or explicitly report that it is only candidate selection.
+- Repeated single-image generation from a **Multi-View Source Set** is not enough to claim the **Multi-View Reconstruction Path** unless results are fused or honestly labeled as candidate selection.
+- Multi-candidate generation produces one or more **Candidate Generated GLB Asset** values and returns only the best passing one.
 - **Apple Silicon Local Image-to-3D** uses the **Apple Silicon Inference Path** and does not modify original model weights.
 - **Model Weight Download** is owned by the **Apple Silicon Backend** and backend/operator flows, not by public frontend clients.
 - **Apple Silicon Local Image-to-3D** is exposed through the **Public Generation API** as well as the Electron UI.
@@ -86,7 +147,8 @@ _Avoid_: local filesystem path, workspace path when talking to frontend clients.
 - The **Readiness Check** returns a small JSON shape: `{ "ready": true }` or `{ "ready": false, "reason": "..." }`.
 - The **Readiness Check** does not download weights, load the model, or run generation.
 - When `/generate/from-image` is called without `model_id`, the backend uses the **Configured Generation Model**.
-- Public frontend clients only submit an image and consume generation status plus the returned **Three.js Asset URL**.
+- Public frontend clients submit either one image or a **Multi-View Source Set** and consume generation status plus the returned **Three.js Asset URL**.
+- Public frontend clients must not submit both one image and a **Multi-View Source Set** in the same request.
 - Public frontend clients do not send generation tuning fields such as `remesh`, `enable_texture`, `texture_resolution`, or `params`.
 - Backend defaults own public generation tuning for the **Configured Generation Model**.
 - `/generate/from-image` does not need a `mode` field; an image-only request uses the public simple path, while requests with explicit model/tuning fields remain internal or legacy clients.
@@ -164,6 +226,15 @@ _Avoid_: local filesystem path, workspace path when talking to frontend clients.
 >
 > **Dev:** "Should low memory open a modal?"
 > **Domain expert:** "No. The backend blocks below 4 GB and caps backend texture defaults below 6 GB. Legacy UI may surface the backend error as a toast."
+>
+> **Dev:** "If a complete colored pet cutout renders well, is that acceptable for the MVP?"
+> **Domain expert:** "No. The repaired retest clarified that cutout output is a fallback/preview only; the public success target is a **Reconstructed Pet Body Asset**."
+>
+> **Dev:** "Can a watertight textured GLB with normals be returned as done?"
+> **Domain expert:** "Only if it also passes **Visual Completeness Validation** as a reconstructed 3D pet model."
+>
+> **Dev:** "What happens if a public request sends both `image` and `images[]`?"
+> **Domain expert:** "Reject it with HTTP 400. A request is either a single image or a **Multi-View Source Set**, never both."
 
 ## Flagged ambiguities
 
@@ -186,3 +257,7 @@ _Avoid_: local filesystem path, workspace path when talking to frontend clients.
 - Public/internal generation could be split by an explicit mode flag. Resolved: do not add one; infer the public simple path from an image-only request.
 - Apple Silicon work could be mistaken for model weight changes. Resolved: use **Apple Silicon Inference Path** for runtime adaptation and keep original weights unchanged.
 - Low-memory handling was described as a modal with a run-anyway action. Resolved: use backend **Generation Memory Budget** with HTTP 503 below 4 GB and backend texture cap below 6 GB.
+- "Complete 3D" could mean a colored pet-shaped pattern or an actual pet model. Resolved after repaired retest: a cutout asset is only fallback/preview; successful public generation means a **Reconstructed Pet Body Asset** that passes visual completeness validation.
+- Static geometry quality could be mistaken for product acceptance. Resolved: use **Visual Completeness Validation** for rendered completeness; static GLB checks alone cannot make a broken visual output `done`.
+- "Multi-image" could mean a batch of unrelated jobs, repeated single-image generation, or one reconstruction task with multiple views. Resolved: use **Multi-View Source Set** for one task, and require the **Multi-View Reconstruction Path** to report whether it is true fusion or candidate selection.
+- Single-image and multi-view public generation could be treated as mergeable request shapes. Resolved: `image` and `images[]` are mutually exclusive; sending both is a request error.

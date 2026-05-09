@@ -3,8 +3,8 @@ import { useAppStore } from '@shared/stores/appStore'
 import { useApi } from './useApi'
 
 export function useGeneration() {
-  const { currentJob, setCurrentJob, updateCurrentJob, generationOptions, selectedImageData, pushMeshUrl, clearMeshHistory } = useAppStore()
-  const { generateFromImage, pollJobStatus, cancelJob } = useApi()
+  const { currentJob, setCurrentJob, updateCurrentJob, generationOptions, selectedImageData, selectedSourceViews, pushMeshUrl, clearMeshHistory } = useAppStore()
+  const { generateFromImage, generateFromImages, pollJobStatus, cancelJob } = useApi()
   const cancelledRef = useRef(false)
   const abortControllerRef = useRef<AbortController | null>(null)
 
@@ -25,7 +25,9 @@ export function useGeneration() {
       setCurrentJob(job)
 
       try {
-        const { jobId } = await generateFromImage(imagePath, generationOptions, selectedImageData ?? undefined, abortControllerRef.current.signal)
+        const { jobId } = selectedSourceViews.length >= 2
+          ? await generateFromImages(selectedSourceViews, generationOptions, abortControllerRef.current.signal)
+          : await generateFromImage(imagePath, generationOptions, selectedImageData ?? undefined, abortControllerRef.current.signal)
 
         if (cancelledRef.current) {
           await cancelJob(jobId)
@@ -54,7 +56,7 @@ export function useGeneration() {
         })
       }
     },
-    [generateFromImage, pollJobStatus, cancelJob, setCurrentJob, updateCurrentJob]
+    [generateFromImage, generateFromImages, pollJobStatus, cancelJob, setCurrentJob, updateCurrentJob, selectedSourceViews]
   )
 
   const pollUntilDone = async (jobId: string) => {
@@ -85,19 +87,46 @@ export function useGeneration() {
           textureHasAlpha: result.textureHasAlpha,
           alphaSource: result.alphaSource,
           materialAlphaMode: result.materialAlphaMode,
+          inputMode: result.inputMode,
+          sourceViewCount: result.sourceViewCount,
+          acceptedSourceViewCount: result.acceptedSourceViewCount,
+          sourceViews: result.sourceViews,
+          viewCoverageQuality: result.viewCoverageQuality,
+          viewCoverageErrors: result.viewCoverageErrors,
+          reconstructionMethod: result.reconstructionMethod,
+          multiViewStrategy: result.multiViewStrategy,
         })
         if (result.outputUrl) pushMeshUrl(result.outputUrl)
         break
       }
 
       if (result.status === 'error') {
-        updateCurrentJob({ status: 'error', error: result.error })
+        updateCurrentJob({
+          status: 'error',
+          error: result.error,
+          inputMode: result.inputMode,
+          sourceViewCount: result.sourceViewCount,
+          acceptedSourceViewCount: result.acceptedSourceViewCount,
+          sourceViews: result.sourceViews,
+          viewCoverageQuality: result.viewCoverageQuality,
+          viewCoverageErrors: result.viewCoverageErrors,
+          reconstructionMethod: result.reconstructionMethod,
+          multiViewStrategy: result.multiViewStrategy,
+        })
         break
       }
 
       updateCurrentJob({
         progress: result.progress,
         step: result.step,
+        inputMode: result.inputMode,
+        sourceViewCount: result.sourceViewCount,
+        acceptedSourceViewCount: result.acceptedSourceViewCount,
+        sourceViews: result.sourceViews,
+        viewCoverageQuality: result.viewCoverageQuality,
+        viewCoverageErrors: result.viewCoverageErrors,
+        reconstructionMethod: result.reconstructionMethod,
+        multiViewStrategy: result.multiViewStrategy,
       })
     }
   }

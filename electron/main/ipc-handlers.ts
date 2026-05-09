@@ -224,6 +224,19 @@ export function setupIpcHandlers(pythonBridge: PythonBridge, getWindow: WindowGe
     return result.canceled ? null : result.filePaths[0]
   })
 
+  ipcMain.handle('fs:selectImages', async () => {
+    const win = getWindow()
+    if (!win) return []
+
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Select images',
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      properties: ['openFile', 'multiSelections']
+    })
+
+    return result.canceled ? [] : result.filePaths
+  })
+
   ipcMain.handle('fs:selectMeshFile', async () => {
     const win = getWindow()
     if (!win) return null

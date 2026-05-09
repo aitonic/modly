@@ -5,6 +5,7 @@ from pathlib import Path
 
 from services.subject_matting import MattedSubject, matte_subject
 from services.shape_preprocessing import ShapeSubject, prepare_shape_subject
+from services.source_suitability import ensure_source_photo_suitable
 
 
 @dataclass
@@ -17,7 +18,10 @@ class GenerationInput:
 
 def build_generation_input(source_image_bytes: bytes, params: dict) -> GenerationInput:
     matted_subject = matte_subject(source_image_bytes)
-    shape_subject = prepare_shape_subject(matted_subject.bytes)
+    if params.get("validate_source_suitability", True):
+        ensure_source_photo_suitable(matted_subject.bytes)
+    padding_ratio = float(params.get("shape_padding_ratio", 0.2))
+    shape_subject = prepare_shape_subject(matted_subject.bytes, padding_ratio=padding_ratio)
     generation_params = dict(params)
     generation_params.setdefault("subject_prompt", "single pet")
     generation_params.setdefault("preserve_black_fur", True)

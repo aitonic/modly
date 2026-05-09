@@ -29,6 +29,8 @@ Backend implementation is considered complete only when a generated pet `.glb` c
 
 The backend should treat real-alpha textured GLB as the product output, not as an optional enhancement.
 
+For product acceptance, the output must also render as a complete pet. A technically valid `.glb` is not enough if the rendered model appears as broken texture fragments, curled sheets, detached rectangles, or missing major body regions.
+
 ### 1. Return only textured GLB
 
 For successful public pet generation, the final status response must remain:
@@ -58,6 +60,7 @@ Recommended new success metadata:
   "output_url": "/workspace/Default/example.glb",
   "color_source": "texture",
   "device_used": "mps",
+  "geometry_mode": "reconstruction",
   "texture_has_alpha": true,
   "alpha_source": "matting",
   "material_alpha_mode": "BLEND",
@@ -83,6 +86,46 @@ Recommended new failure metadata:
 ```
 
 The frontend can continue to ignore these extra fields for MVP, but backend smoke tests should assert them.
+
+Recommended visual-quality success metadata:
+
+```json
+{
+  "geometry_mode": "reconstruction",
+  "geometry_quality": "pass",
+  "geometry_quality_score": 0.82,
+  "geometry_validation": {
+    "has_normals": true,
+    "watertight": true,
+    "render_views_passed": 3,
+    "largest_component_ratio": 0.86,
+    "floating_component_count": 0,
+    "visible_subject_area_ratio": 0.31,
+    "stripe_or_sheet_score": 0.08
+  }
+}
+```
+
+Recommended visual-quality failure metadata:
+
+```json
+{
+  "status": "error",
+  "progress": 100,
+  "step": "Geometry visual validation failed",
+  "output_url": null,
+  "geometry_quality": "fail",
+  "geometry_quality_score": 0.0,
+  "geometry_validation": {
+    "render_views_passed": 0,
+    "largest_component_ratio": 0.42,
+    "floating_component_count": 7,
+    "visible_subject_area_ratio": 0.06,
+    "stripe_or_sheet_score": 0.71
+  },
+  "error": "generated model is visually incomplete"
+}
+```
 
 ### 2. Texture must preserve real alpha
 
@@ -154,6 +197,17 @@ Recommended:
 - Texture size `512x512` for MVP mobile performance.
 - Total GLB size should remain small enough for mobile WebView preview.
 
+### 5. Geometry mode must be explicit
+
+Public generation may produce either of these geometry modes:
+
+- `reconstruction`: a source-colored pet-body reconstruction attempt. This is the public success mode and must pass render-based visual completeness validation before the backend returns `status: "done"`.
+- `complete_cutout` / `cutout_preview`: fallback preview modes only. They may be useful for debugging or temporary UI preview, but they are not accepted as the final 3D pet model.
+
+The backend should serialize `geometry_mode` when it knows which mode produced the file. Existing clients may ignore this field.
+
+Do not describe a `complete_cutout` as a reconstructed pet body. It is not a valid final product output for the current public goal.
+
 ## Backend Validation Checklist
 
 Before returning `status: "done"`, the backend should validate the generated file.
@@ -172,6 +226,32 @@ Minimum checks:
 - If `material_alpha_mode` is `BLEND`, soft edges are allowed and preferred for fur.
 - If `material_alpha_mode` is `MASK`, alpha cutoff must not delete major subject regions.
 
+Visual validation checks:
+
+- Render the generated GLB from front, side, and three-quarter views.
+- The rendered output should be one mostly coherent pet-shaped subject, not detached fragments.
+- The largest connected visible component should cover most visible pixels.
+- Floating detached texture rectangles should be absent or minimal.
+- Visible subject area should not be too small.
+- The result should not be a thin stripe, folded sheet, or curled billboard.
+- At least two of three rendered views should pass visual validation.
+
+Suggested visual gates:
+
+```text
+largest_component_ratio >= 0.75
+floating_component_count <= 2
+visible_subject_area_ratio >= 0.12
+stripe_or_sheet_score <= 0.25
+render_views_passed >= 2
+```
+
+If any P0 visual gate fails, return `status: "error"` instead of `done`.
+
+Static GLB checks and `geometry_quality: "pass"` are not sufficient for `reconstruction` acceptance. They only prove that a file is structurally plausible.
+
+Sheet-like or cutout-only output fails the final 3D contract. If the backend exposes such an asset, mark it as fallback/preview rather than `geometry_quality: "pass"`.
+
 Suggested output metadata extension:
 
 ```json
@@ -180,6 +260,7 @@ Suggested output metadata extension:
   "output_url": "/workspace/Default/example.glb",
   "color_source": "texture",
   "device_used": "mps",
+  "geometry_mode": "reconstruction",
   "texture_has_alpha": true,
   "alpha_source": "segmentation",
   "material_alpha_mode": "BLEND",
@@ -197,30 +278,45 @@ Recommended modules:
 
 1. Image preprocessing module
    - Input: uploaded `image/*`.
-   - Output: normalized source image plus optional subject mask.
-   - Responsibility: image validation, orientation correction, dimension normalization.
+   - Output: normalized source image plus subject crop.
+   - Responsibility: image validation, orientation correction, dimension normalization, subject bbox crop, safe padding, and neutral background generation.
 
 2. Subject segmentation or matting module
    - Input: normalized source image.
    - Output: alpha mask or RGBA cutout.
    - Responsibility: separate pet subject from background, including soft fur edges when possible.
 
-3. Generation adapter module
+3. Source photo suitability module
+   - Input: normalized source image, subject mask, and optional semantic hints.
+   - Output: pass/fail plus retry guidance.
+   - Responsibility: reject images that are too cropped, too cluttered, too blurry, too occluded, too small, or contain multiple animals.
+
+4. Candidate generation module
+   - Input: conditioned subject image and generation settings.
+   - Output: multiple candidate meshes and textures.
+   - Responsibility: run 3-5 attempts with different seeds, crop padding, and safe generation parameters.
+
+5. Generation adapter module
    - Input: source image, optional alpha/mask, optional semantic hints from `params`.
    - Output: raw generated mesh and texture assets.
    - Responsibility: call the active Modly/Hunyuan3D generation path without leaking model-specific details into API handlers.
 
-4. GLB export module
+6. GLB export module
    - Input: generated mesh, UVs, RGBA texture.
    - Output: `.glb`.
    - Responsibility: write glTF-compatible material using `baseColorTexture`, neutral `baseColorFactor`, alpha mode, roughness, and metalness.
 
-5. GLB validation module
+7. GLB validation module
    - Input: generated `.glb` path.
    - Output: validation result and metadata.
    - Responsibility: block bad outputs before status becomes `done`.
 
-The deepest module should be the GLB validation module: it exposes a small interface and contains most of the acceptance logic, so it can be tested without running GPU generation.
+8. Render-based visual validation module
+   - Input: candidate `.glb`, source subject mask, and render settings.
+   - Output: visual score, pass/fail, and rejection reasons.
+   - Responsibility: render front/side/three-quarter previews, compute connected components and visible-area metrics, and select the best complete candidate.
+
+The deepest modules should be the GLB validation module and render-based visual validation module. They expose small interfaces and contain most acceptance logic, so they can be tested without running GPU generation.
 
 Suggested interface shape:
 
@@ -231,6 +327,19 @@ validate_generated_glb(path) -> {
   texture_has_alpha,
   alpha_source,
   material_alpha_mode,
+  errors[]
+}
+```
+
+```text
+validate_rendered_candidate(path, source_mask) -> {
+  ok,
+  score,
+  render_views_passed,
+  largest_component_ratio,
+  floating_component_count,
+  visible_subject_area_ratio,
+  stripe_or_sheet_score,
   errors[]
 }
 ```
@@ -301,19 +410,64 @@ But LLM output must not replace image segmentation. True alpha should come from 
 - A matting model producing soft hair-edge alpha.
 - A generation pipeline that natively outputs transparent texture maps.
 
+LLMs should not be used as the final judge of 3D completeness. They may help classify the input photo and generate text prompts, but the backend must still run render-based validation on the actual `.glb`.
+
 ## Recommended Backend Pipeline
 
 1. Receive uploaded image.
 2. Validate image type and dimensions.
 3. Run subject detection or segmentation to isolate the pet.
-4. Produce an RGBA cutout texture where background alpha is `0`.
-5. Run image-to-3D generation using the original image plus optional subject mask.
-6. Bake or attach the RGBA texture to the mesh.
-7. Export `.glb` with standard glTF material alpha settings.
-8. Validate GLB texture alpha and material factors.
-9. Return only `.glb` output if validation passes.
+4. Reject unsuitable source photos before GPU generation when the subject is cropped, heavily occluded, too small, blurry, or surrounded by complex background.
+5. Crop to the subject bbox and add safe padding, recommended `20%..35%`.
+6. Render the subject onto a neutral white or light-gray background for shape generation.
+7. Produce an RGBA cutout texture where background alpha is `0`.
+8. Run 3-5 image-to-3D candidate generations using different seeds, crop padding, and safe generation parameters.
+9. Feed the mask/cutout into shape generation if the model supports it, not only into texture export.
+10. Bake or attach the RGBA texture to each candidate mesh.
+11. Export candidate `.glb` files with standard glTF material alpha settings.
+12. Validate GLB texture alpha, material factors, normals, and static geometry.
+13. Render each candidate from front, side, and three-quarter views.
+14. Score render completeness and reject broken texture fragments, curled sheets, detached rectangles, and missing major body regions.
+15. Return the highest-scoring candidate only if it passes visual validation.
 
-If alpha validation fails, the backend should return `status: "error"` rather than a visually black-matted textured GLB.
+If alpha, static geometry, or visual validation fails, the backend should return `status: "error"` rather than a visually broken `.glb`.
+
+## Source Photo Suitability Gate
+
+The backend should avoid spending GPU time on photos that are unlikely to generate complete 3D.
+
+Reject or warn when:
+
+- Pet body is cropped by image boundary.
+- Pet is not mostly full-body.
+- Subject is too small in the frame.
+- Background is highly cluttered and close to the subject.
+- Leash, chain, cage, hand, furniture, or other object heavily occludes the pet.
+- Multiple animals are present.
+- Image is too blurry or low-light.
+- Pose is too extreme for single-image reconstruction.
+
+Recommended user-facing retry message:
+
+```text
+这张照片不适合生成完整 3D。请使用宠物全身、无遮挡、背景简单的照片。
+```
+
+## Multi-Candidate Selection
+
+Single-image 3D generation is unstable. The backend should not rely on one generation attempt for production output.
+
+Recommended MVP policy:
+
+- Generate 3 candidates by default.
+- Use different random seeds.
+- Try at least two crop paddings, such as `20%` and `35%`.
+- Keep texture resolution at the mobile-safe value unless memory allows more.
+- Run the same GLB and render validation on every candidate.
+- Return the highest-scoring passing candidate.
+- If all candidates fail, return `status: "error"` with a retry reason.
+
+This improves the probability that the app displays a complete pet without requiring user intervention.
 
 ## Backend Test Plan
 
@@ -334,6 +488,9 @@ Integration tests:
 - Invalid alpha output returns `status: "error"` with a clear `error` string and no `output_url`.
 - Valid output remains loadable from `/workspace/...`.
 - Valid output keeps `color_source: "texture"` and `device_used: "mps"`.
+- Broken visual candidate returns `status: "error"` and no `output_url`.
+- Multi-candidate generation returns the highest-scoring passing GLB, not the first generated file.
+- Unsuitable source photo returns a clear retry error before GPU generation when possible.
 
 Manual acceptance:
 
@@ -343,6 +500,8 @@ Manual acceptance:
 - Load each result in the mobile app home Three.js scene.
 - Confirm no black rectangular or matte-like background remains.
 - Confirm black fur remains visible and is not cut out as background.
+- Confirm the pet body is visually complete from initial view and after drag rotation.
+- Confirm no large detached texture rectangles or floating fragments appear.
 
 ## Frontend Position
 

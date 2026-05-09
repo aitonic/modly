@@ -1,0 +1,52 @@
+{
+  "quality": "fail",
+  "errors": [
+    "view coverage is insufficient: need at least two accepted source views"
+  ],
+  "metrics": {
+    "accepted_source_view_count": 0,
+    "source_view_count": 2,
+    "duplicate_pairs": [],
+    "distinct_label_count": 0
+  },
+  "source_views": [
+    {
+      "index": 0,
+      "label": "front",
+      "filename": "front.jpg",
+      "accepted": false,
+      "alpha_source": "matting",
+      "width": 1024,
+      "height": 1024,
+      "prepared_width": null,
+      "prepared_height": null,
+      "suitability_metrics": {
+        "alpha_bbox_boundary_contact": true,
+        "visible_subject_coverage": 1,
+        "cropped_body_risk": true
+      },
+      "errors": [
+        "source photo is unsuitable: pet subject is cropped by image boundary"
+      ]
+    },
+    {
+      "index": 1,
+      "label": "left",
+      "filename": "left.jpg",
+      "accepted": false,
+      "alpha_source": "matting",
+      "width": 1024,
+      "height": 1024,
+      "prepared_width": null,
+      "prepared_height": null,
+      "suitability_metrics": {
+        "alpha_bbox_boundary_contact": true,
+        "visible_subject_coverage": 1,
+        "cropped_body_risk": true
+      },
+      "errors": [
+        "source photo is unsuitable: pet subject is cropped by image boundary"
+      ]
+    }
+  ]
+}

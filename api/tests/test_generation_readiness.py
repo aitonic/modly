@@ -99,6 +99,53 @@ class GenerationReadinessTests(unittest.TestCase):
         self.assertEqual(res.json()["ready"], False)
         self.assertIn("texture runtime", res.json()["reason"])
 
+    def test_paint_ready_endpoint_reports_probe_result(self) -> None:
+        with patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("services.generator_registry.generator_registry.get_manifest", return_value={
+                 "id": "mac/image-to-glb",
+             }), \
+             patch("routers.status.probe_paint_readiness") as probe:
+            probe.return_value.to_dict.return_value = {
+                "ready": False,
+                "delight_weights_present": False,
+                "paint_weights_present": False,
+                "paint_renderer_mps_ready": False,
+                "reason": "hunyuan3d-paint-v2-0 weights missing",
+            }
+            res = TestClient(app).get("/status/paint-ready")
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["ready"], False)
+        self.assertIn("paint", res.json()["reason"])
+
+    def test_texture_bake_ready_endpoint_reports_probe_result(self) -> None:
+        with patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("services.generator_registry.generator_registry.get_manifest", return_value={
+                 "id": "mac/image-to-glb",
+             }), \
+             patch("routers.status.probe_texture_bake_readiness") as probe:
+            probe.return_value.to_dict.return_value = {
+                "ready": False,
+                "uv_unwrapper_ready": False,
+                "texture_baker_ready": False,
+                "mps_available": True,
+                "reason": "uv_unwrapper: ImportError",
+            }
+            res = TestClient(app).get("/status/texture-bake-ready")
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["ready"], False)
+        self.assertEqual(res.json()["mps_available"], True)
+        self.assertIn("uv_unwrapper", res.json()["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

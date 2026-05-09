@@ -23,7 +23,7 @@ class GeneratedGlbValidationResult:
     errors: list[str] = field(default_factory=list)
 
 
-def validate_generated_glb(path: Path) -> GeneratedGlbValidationResult:
+def validate_generated_glb(path: Path, require_alpha_texture: bool = True) -> GeneratedGlbValidationResult:
     errors: list[str] = []
     path = Path(path)
 
@@ -40,6 +40,7 @@ def validate_generated_glb(path: Path) -> GeneratedGlbValidationResult:
     if not gltf_json.get("meshes"):
         errors.append("generated GLB does not contain a mesh")
     geometry_validation = _validate_geometry(path, gltf_json, errors)
+    geometry_validation.update(_texture_metrics_from_mesh_extras(gltf_json))
 
     materials_json = gltf_json.get("materials") or []
     material_alpha_mode = _first_alpha_mode(materials_json)
@@ -66,6 +67,31 @@ def validate_generated_glb(path: Path) -> GeneratedGlbValidationResult:
                 errors=errors,
             )
         alpha_errors.append(alpha_status)
+
+    if not require_alpha_texture:
+        texture_errors = []
+        for image in texture_images:
+            texture_status = _inspect_opaque_texture(image)
+            if texture_status == "ok":
+                return GeneratedGlbValidationResult(
+                    ok=not errors,
+                    color_source="texture",
+                    texture_has_alpha=False,
+                    alpha_source="none",
+                    material_alpha_mode=material_alpha_mode,
+                    geometry_quality="pass" if not errors else "fail",
+                    geometry_quality_score=1.0 if not errors else 0.0,
+                    geometry_validation=geometry_validation,
+                    errors=errors,
+                )
+            texture_errors.append(texture_status)
+        errors.extend(texture_errors[:1])
+        return _result(
+            errors,
+            color_source="texture",
+            material_alpha_mode=material_alpha_mode,
+            geometry_validation=geometry_validation,
+        )
 
     errors.extend(alpha_errors[:1])
     return _result(
@@ -101,6 +127,20 @@ def _is_under_workspace(path: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _texture_metrics_from_mesh_extras(gltf_json: dict) -> dict:
+    metrics = {}
+    for mesh in gltf_json.get("meshes") or []:
+        extras = mesh.get("extras") or {}
+        for key in (
+            "texture_observed_coverage",
+            "texture_filled_coverage",
+            "texture_low_confidence_coverage",
+        ):
+            if key in extras:
+                metrics[key] = float(extras[key])
+    return metrics
 
 
 def _read_glb_json(path: Path) -> dict:
@@ -246,4 +286,17 @@ def _inspect_texture_alpha(image: Image.Image) -> str:
         return "texture alpha channel has no transparent region"
     if not np.any(alpha >= 240):
         return "texture alpha channel has no opaque subject region"
+    return "ok"
+
+
+def _inspect_opaque_texture(image: Image.Image) -> str:
+    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    if rgb.size == 0:
+        return "texture image is empty"
+    std = rgb.reshape(-1, 3).std(axis=0).mean()
+    mean = rgb.reshape(-1, 3).mean(axis=0)
+    if std < 2.0:
+        return "texture image has no usable color variation"
+    if float(mean.mean()) < 8.0 or float(mean.mean()) > 247.0:
+        return "texture image is matte-only"
     return "ok"

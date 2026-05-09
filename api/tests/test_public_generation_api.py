@@ -2,7 +2,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +16,16 @@ GB = 1024 ** 3
 def png_bytes() -> bytes:
     buf = BytesIO()
     Image.new("RGBA", (1, 1), (255, 0, 0, 255)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def pet_png_bytes() -> bytes:
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    for y in range(16, 48):
+        for x in range(16, 48):
+            image.putpixel((x, y), (x * 3 % 255, y * 4 % 255, 80, 255))
+    buf = BytesIO()
+    image.save(buf, format="PNG")
     return buf.getvalue()
 
 
@@ -77,6 +87,127 @@ class PublicGenerationApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         switch_model.assert_not_called()
         self.assertIn("job_id", res.json())
+
+    def test_generation_rejects_image_and_images_together(self) -> None:
+        with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
+             patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("routers.generation.available_memory_bytes", return_value=8 * GB):
+            res = TestClient(app).post(
+                "/generate/from-image",
+                files=[
+                    ("image", ("single.png", BytesIO(png_bytes()), "image/png")),
+                    ("images", ("front.png", BytesIO(png_bytes()), "image/png")),
+                    ("images", ("side.png", BytesIO(png_bytes()), "image/png")),
+                ],
+            )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("either image or images", res.json()["detail"])
+
+    def test_generation_rejects_too_few_multi_view_images(self) -> None:
+        with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
+             patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("routers.generation.available_memory_bytes", return_value=8 * GB):
+            res = TestClient(app).post(
+                "/generate/from-image",
+                files=[("images", ("front.png", BytesIO(png_bytes()), "image/png"))],
+            )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("2-6", res.json()["detail"])
+
+    def test_multi_view_generation_records_source_view_status(self) -> None:
+        with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
+             patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("services.generator_registry.generator_registry.get_manifest", return_value={
+                 "id": "mac/image-to-glb",
+             }), \
+             patch("services.generator_registry.generator_registry.get_generator"), \
+             patch("routers.generation.available_memory_bytes", return_value=8 * GB), \
+             patch("routers.generation._run_multi_view_generation", new_callable=AsyncMock):
+            client = TestClient(app)
+            res = client.post(
+                "/generate/from-image",
+                data={"view_labels": '["front","left"]'},
+                files=[
+                    ("images", ("front.png", BytesIO(pet_png_bytes()), "image/png")),
+                    ("images", ("left.png", BytesIO(pet_png_bytes()), "image/png")),
+                ],
+            )
+
+        self.assertEqual(res.status_code, 200)
+        job_id = res.json()["job_id"]
+        status = TestClient(app).get(f"/generate/status/{job_id}").json()
+        try:
+            self.assertEqual(status["input_mode"], "multi_view")
+            self.assertEqual(status["source_view_count"], 2)
+            self.assertEqual(status["accepted_source_view_count"], 2)
+            self.assertEqual(status["source_views"][0]["label"], "front")
+            self.assertEqual(status["source_views"][1]["label"], "left")
+            self.assertEqual(status["source_views"][0]["prepared_width"], 512)
+            self.assertEqual(status["source_views"][0]["alpha_source"], "matting")
+            self.assertEqual(status["reconstruction_method"], "multi_view_reconstruction")
+            self.assertEqual(status["multi_view_strategy"], "candidate_selection")
+        finally:
+            generation._jobs.pop(job_id, None)
+
+    def test_multi_view_generation_rejects_label_count_mismatch(self) -> None:
+        with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
+             patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("services.generator_registry.generator_registry.get_manifest", return_value={
+                 "id": "mac/image-to-glb",
+             }), \
+             patch("services.generator_registry.generator_registry.get_generator"), \
+             patch("routers.generation.available_memory_bytes", return_value=8 * GB):
+            res = TestClient(app).post(
+                "/generate/from-image",
+                data={"view_labels": '["front"]'},
+                files=[
+                    ("images", ("front.png", BytesIO(png_bytes()), "image/png")),
+                    ("images", ("left.png", BytesIO(png_bytes()), "image/png")),
+                ],
+            )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("view_labels", res.json()["detail"])
+
+    def test_multiview_paint_request_fails_when_paint_unavailable(self) -> None:
+        with patch("routers.generation.generation_service_ready", return_value=(True, "")), \
+             patch("services.generator_registry.generator_registry.active_status", return_value={
+                 "id": "mac/image-to-glb",
+                 "downloaded": True,
+                 "loaded": False,
+             }), \
+             patch("services.generator_registry.generator_registry.get_manifest", return_value={
+                 "id": "mac/image-to-glb",
+             }), \
+             patch("services.generator_registry.generator_registry.get_generator"), \
+             patch("routers.generation.available_memory_bytes", return_value=8 * GB), \
+             patch("routers.generation.require_texture_method_available", side_effect=RuntimeError("texture_method_unavailable: paint weights missing")):
+            res = TestClient(app).post(
+                "/generate/from-image",
+                data={"params": '{"texture_method":"multiview_paint"}'},
+                files={"image": ("input.png", BytesIO(png_bytes()), "image/png")},
+            )
+
+        self.assertEqual(res.status_code, 503)
+        self.assertIn("texture_method_unavailable", res.json()["detail"])
 
     def test_completed_generation_status_returns_relative_workspace_url(self) -> None:
         from schemas.generation import JobStatus

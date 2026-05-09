@@ -7,6 +7,17 @@ function formatElapsed(seconds: number): string {
   return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
 }
 
+function formatSourceView(view: Record<string, unknown>, index: number): string {
+  const label = typeof view.label === 'string' ? view.label : `view ${index + 1}`
+  const accepted = view.accepted === true ? 'accepted' : 'rejected'
+  const reason = typeof view.reason === 'string'
+    ? view.reason
+    : typeof view.rejection_reason === 'string'
+      ? view.rejection_reason
+      : ''
+  return reason ? `${label}: ${accepted} - ${reason}` : `${label}: ${accepted}`
+}
+
 export default function GenerationPanel(): JSX.Element {
   const { currentJob, reset } = useGeneration()
   const [elapsed, setElapsed] = useState(0)
@@ -41,6 +52,7 @@ export default function GenerationPanel(): JSX.Element {
   if (!currentJob) return <></>
 
   const { status: jobStatus, progress, step, error } = currentJob
+  const sourceViews = currentJob.sourceViews ?? []
 
   const statusLabel: Record<string, string> = {
     uploading:  'Reading image…',
@@ -79,6 +91,39 @@ export default function GenerationPanel(): JSX.Element {
       {jobStatus === 'error' && (
         <div className="p-3 bg-red-900/30 border border-red-800 rounded-lg">
           <p className="text-xs text-red-400 whitespace-pre-wrap break-words">{error}</p>
+        </div>
+      )}
+
+      {currentJob.inputMode === 'multi_view' && (
+        <div className="p-3 bg-zinc-900/60 border border-zinc-800 rounded-lg text-xs text-zinc-400 space-y-2">
+          <div className="flex justify-between gap-3">
+            <span>Multi-view</span>
+            <span>{currentJob.acceptedSourceViewCount ?? 0}/{currentJob.sourceViewCount ?? sourceViews.length} accepted</span>
+          </div>
+          {currentJob.viewCoverageQuality && (
+            <div className="flex justify-between gap-3">
+              <span>Coverage</span>
+              <span>{currentJob.viewCoverageQuality}</span>
+            </div>
+          )}
+          {currentJob.multiViewStrategy && (
+            <div className="flex justify-between gap-3">
+              <span>Strategy</span>
+              <span>{currentJob.multiViewStrategy}</span>
+            </div>
+          )}
+          {currentJob.viewCoverageErrors?.length ? (
+            <ul className="space-y-1 text-red-300">
+              {currentJob.viewCoverageErrors.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          ) : null}
+          {sourceViews.length > 0 && (
+            <ul className="space-y-1">
+              {sourceViews.map((view, index) => (
+                <li key={String(view.id ?? index)}>{formatSourceView(view, index)}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

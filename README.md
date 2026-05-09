@@ -32,7 +32,7 @@ launcher.bat
 
 ## Apple Silicon Backend Service
 
-This branch can run as a backend-only API service on Apple Silicon Macs. It generates colored GLB assets from pet photos using the local Hunyuan3D Mini Fast extension and MPS.
+This branch can run as a backend-only API service on Apple Silicon Macs. Public generation attempts source-colored 3D pet reconstruction from flat pet photos using the local Hunyuan3D Mini Fast extension and MPS.
 
 Start the backend:
 
@@ -49,6 +49,7 @@ Then verify:
 ```bash
 curl -sS http://127.0.0.1:8765/health
 curl -sS http://127.0.0.1:8765/status/ready
+curl -sS http://127.0.0.1:8765/status/texture-bake-ready
 curl -sS http://127.0.0.1:8765/model/all
 ```
 
@@ -60,18 +61,84 @@ curl -sS \
   http://127.0.0.1:8765/generate/from-image
 ```
 
+Generate from a multi-view source set:
+
+```bash
+curl -sS \
+  -F "images=@/absolute/path/front.jpg;type=image/jpeg" \
+  -F "images=@/absolute/path/left.jpg;type=image/jpeg" \
+  -F 'view_labels=["front","left"]' \
+  http://127.0.0.1:8765/generate/from-image
+```
+
+`image` and `images[]` are mutually exclusive; sending both returns HTTP 400. Multi-view jobs accept 2-6 photos, treat them as one reconstruction task, and report `input_mode: "multi_view"`, per-source diagnostics, `view_coverage_quality`, `reconstruction_method`, and `multi_view_strategy`. Current local multi-view behavior is honest `candidate_selection`, not true fusion: the backend prepares and validates every accepted source view, selects the best passing candidate, then records texture evidence across all accepted views. See [CONTEXT.md](CONTEXT.md) for the canonical terms `Multi-View Source Set`, `Source View`, `Prepared Source View`, `Source View Label`, `View Coverage Validation`, and `Multi-View Reconstruction Path`.
+
 Poll the returned job:
 
 ```bash
 curl -sS http://127.0.0.1:8765/generate/status/<job_id>
 ```
 
-Successful public generation returns `color_source: "texture"`, `device_used: "mps"`, `texture_has_alpha: true`, `material_alpha_mode: "BLEND"`, and an `output_url` such as `/workspace/Default/model.glb`. Load `http://127.0.0.1:8765` plus `output_url` in Three.js. Public pet generation requires a real alpha texture; black or white matte GLBs fail validation before `status: "done"`.
+Successful public generation returns `color_source: "texture"`, `device_used: "mps"`, `geometry_mode: "reconstruction"`, `texture_method: "mps_uv_bake"`, `geometry_quality: "pass"`, and an `output_url` such as `/workspace/Default/model.glb`. Reconstruction output may be opaque because the final target is a colored body model, not an alpha cutout. Load `http://127.0.0.1:8765` plus `output_url` in Three.js.
+
+`geometry_mode: "reconstruction"` is the public default. It must pass render-based visual completeness validation before `status: "done"`. `geometry_mode: "complete_cutout"` / `cutout_preview` is not accepted as the final 3D pet model; sheet-like or cutout-only output must return `status: "error"` or fallback metadata instead of masquerading as complete 3D.
+
+Public pet generation requires a real alpha texture; black or white matte GLBs fail validation before `status: "done"`. Static GLB checks alone are not enough for reconstruction acceptance because a watertight textured GLB can still render as broken fragments.
 
 Alpha GLB smoke:
 
 ```bash
 npm run smoke:alpha-glb -- --glb /absolute/path/to/generated.glb --report /tmp/modly-alpha-glb-smoke.json
+```
+
+Visual GLB smoke:
+
+```bash
+npm run smoke:visual-glb -- /absolute/path/to/generated.glb \
+  --geometry-mode reconstruction \
+  --metrics-json /tmp/modly-visual-smoke.json \
+  --evidence-dir /tmp/modly-visual-renders
+```
+
+Multi-view regression smoke:
+
+```bash
+npm run smoke:multiview-pet -- \
+  --fixture-dir /absolute/path/to/2-to-6-pet-photos \
+  --labels /absolute/path/to/labels.json \
+  --out-dir docs/artifacts/multiview-pet-smoke
+```
+
+The multi-view smoke stores copied source inputs, `submit.json`, `status.json`, `view-coverage.json`, `alpha-glb-smoke.json`, `visual-smoke.json`, rendered masks, `browser-viewer.html`, and `browser.png` when an output is accepted. It exits nonzero if coverage is insufficient, the job fails, GLB loading fails, the render-based visual gate fails, or texture evidence remains too low.
+
+Visual completeness validation rejects detached fragments, curled sheets, tiny visible outputs, and texture-alpha/source-mask mismatch before a job can return `done`. Reconstruction mode generates multiple candidates by default.
+
+Paint readiness can be checked without downloading CUDA packages:
+
+```bash
+curl -sS http://127.0.0.1:8765/status/paint-ready
+```
+
+If `multiview_paint` is unavailable on MPS, the backend reports `texture_method_unavailable` instead of accepting that texture path as a completed generation.
+
+After downloading Tencent's paint assets, the current official paint renderer still requires a CUDA-only `custom_rasterizer` extension. This branch does not install CUDA or nvcc extensions; `/status/paint-ready` therefore reports the weights as present but `paint_renderer_mps_ready: false` until an MPS/CPU renderer is available.
+
+M-series texture baking uses the project-local `uv_unwrapper` and `texture_baker` modules. Build them in the extension venv without CUDA:
+
+```bash
+USE_CUDA=0 USE_METAL=1 /Users/yyzhao/Documents/Modly/extensions/modly-hunyuan3d-mini-fast-extension/venv/bin/pip install --no-build-isolation -e /Users/yyzhao/Documents/Code/modly/api/uv_unwrapper
+USE_CUDA=0 USE_METAL=1 /Users/yyzhao/Documents/Modly/extensions/modly-hunyuan3d-mini-fast-extension/venv/bin/pip install --no-build-isolation -e /Users/yyzhao/Documents/Code/modly/api/texture_baker
+```
+
+Minimal texture-bake smoke:
+
+```bash
+WORKSPACE_DIR=/Users/yyzhao/Documents/Code/modly/docs/artifacts \
+PYTHONPATH=/Users/yyzhao/Documents/Code/modly/api \
+/Users/yyzhao/Documents/Modly/extensions/modly-hunyuan3d-mini-fast-extension/venv/bin/python \
+  -m services.texture_bake_smoke \
+  --output /Users/yyzhao/Documents/Code/modly/docs/artifacts/mps-texture-bake-smoke.glb \
+  --resolution 128
 ```
 
 Full API documentation: [docs/backend-service-api.md](docs/backend-service-api.md).

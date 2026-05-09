@@ -1,6 +1,6 @@
 import unittest
 
-from routers.generation import build_generation_params, require_textured_output
+from routers.generation import build_generation_params, require_texture_confidence, require_textured_output
 
 
 class GenerationParamsTests(unittest.TestCase):
@@ -16,8 +16,12 @@ class GenerationParamsTests(unittest.TestCase):
         self.assertEqual(params["allow_cpu_fallback"], False)
         self.assertEqual(params["enable_texture"], True)
         self.assertEqual(params["texture_resolution"], 512)
-        self.assertEqual(params["require_alpha_texture"], True)
-        self.assertEqual(params["complete_shape_fallback"], True)
+        self.assertEqual(params["require_alpha_texture"], False)
+        self.assertEqual(params["geometry_mode"], "reconstruction")
+        self.assertEqual(params["complete_shape_fallback"], False)
+        self.assertEqual(params["reconstruction_candidate_count"], 3)
+        self.assertEqual(params["texture_method"], "mps_uv_bake")
+        self.assertEqual(params["validate_source_suitability"], False)
 
     def test_public_generation_defaults_include_material_fallback_order(self) -> None:
         params = build_generation_params(None, None, None, {})
@@ -75,6 +79,13 @@ class GenerationParamsTests(unittest.TestCase):
     def test_non_texture_generation_allows_plain_output(self) -> None:
         require_textured_output({"enable_texture": False}, "none")
 
+    def test_mps_uv_bake_rejects_excessive_fill(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "filled too much"):
+            require_texture_confidence(
+                {"texture_method": "mps_uv_bake"},
+                {"texture_filled_coverage": 0.95},
+            )
+
     def test_internal_json_params_remain_type_compatible(self) -> None:
         params = build_generation_params(None, None, None, {"seed": 123})
 
@@ -84,6 +95,46 @@ class GenerationParamsTests(unittest.TestCase):
         params = build_generation_params(None, None, None, {"require_alpha_texture": False})
 
         self.assertEqual(params["require_alpha_texture"], False)
+
+    def test_public_json_params_cannot_weaken_reconstruction_defaults(self) -> None:
+        params = build_generation_params(None, False, None, {
+            "geometry_mode": "complete_cutout",
+            "reconstruction_candidate_count": 1,
+            "require_visual_validation": False,
+        })
+
+        self.assertEqual(params["geometry_mode"], "reconstruction")
+        self.assertEqual(params["complete_shape_fallback"], False)
+        self.assertEqual(params["reconstruction_candidate_count"], 3)
+        self.assertEqual(params["require_visual_validation"], True)
+        self.assertEqual(params["enable_texture"], True)
+
+    def test_internal_generation_params_can_preserve_legacy_tuning(self) -> None:
+        params = build_generation_params(None, False, None, {
+            "geometry_mode": "complete_cutout",
+            "reconstruction_candidate_count": 1,
+            "require_visual_validation": False,
+        }, public_generation=False)
+
+        self.assertEqual(params["geometry_mode"], "complete_cutout")
+        self.assertEqual(params["complete_shape_fallback"], True)
+        self.assertEqual(params["reconstruction_candidate_count"], 1)
+        self.assertEqual(params["require_visual_validation"], False)
+        self.assertEqual(params["enable_texture"], False)
+
+    def test_reconstruction_mode_uses_model_path(self) -> None:
+        params = build_generation_params(None, None, None, {"geometry_mode": "reconstruction"})
+
+        self.assertEqual(params["geometry_mode"], "reconstruction")
+        self.assertEqual(params["complete_shape_fallback"], False)
+        self.assertEqual(params["validate_source_suitability"], False)
+
+    def test_complete_cutout_mode_can_accept_flat_cropped_inputs(self) -> None:
+        params = build_generation_params(None, None, None, {"geometry_mode": "complete_cutout"}, public_generation=False)
+
+        self.assertEqual(params["geometry_mode"], "complete_cutout")
+        self.assertEqual(params["complete_shape_fallback"], True)
+        self.assertEqual(params["validate_source_suitability"], False)
 
 
 if __name__ == "__main__":

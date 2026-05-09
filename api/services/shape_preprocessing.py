@@ -17,7 +17,7 @@ class ShapeSubject:
     padding_ratio: float
 
 
-def prepare_shape_subject(image_bytes: bytes) -> ShapeSubject:
+def prepare_shape_subject(image_bytes: bytes, padding_ratio: float = SHAPE_PADDING_RATIO) -> ShapeSubject:
     image = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
     alpha_bbox = image.getchannel("A").getbbox()
     if alpha_bbox is None:
@@ -26,7 +26,7 @@ def prepare_shape_subject(image_bytes: bytes) -> ShapeSubject:
     left, top, right, bottom = alpha_bbox
     subject_width = right - left
     subject_height = bottom - top
-    padding = int(max(subject_width, subject_height) * SHAPE_PADDING_RATIO)
+    padding = int(max(subject_width, subject_height) * padding_ratio)
     left = max(0, left - padding)
     top = max(0, top - padding)
     right = min(image.width, right + padding)
@@ -47,5 +47,5 @@ def prepare_shape_subject(image_bytes: bytes) -> ShapeSubject:
         bytes=output.getvalue(),
         width=prepared.width,
         height=prepared.height,
-        padding_ratio=SHAPE_PADDING_RATIO,
+        padding_ratio=padding_ratio,
     )

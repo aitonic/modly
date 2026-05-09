@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { useAppStore, GenerationOptions } from '@shared/stores/appStore'
+import { useAppStore, GenerationOptions, SourceViewInput } from '@shared/stores/appStore'
 import { normalizeJobStatus, type JobStatusResult, type RawJobStatus } from './jobStatus'
 
 export function useApi() {
@@ -21,6 +21,35 @@ export function useApi() {
 
     const formData = new FormData()
     formData.append('image', blob, filename)
+    formData.append('model_id', options.modelId)
+    formData.append('remesh', options.remesh)
+    formData.append('enable_texture', String(options.enableTexture))
+    formData.append('texture_resolution', String(options.textureResolution))
+    formData.append('params', JSON.stringify(options.modelParams))
+    const { data } = await client.post<{ job_id: string }>('/generate/from-image', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      signal,
+    })
+
+    return { jobId: data.job_id }
+  }
+
+  async function generateFromImages(
+    views: SourceViewInput[],
+    options: GenerationOptions,
+    signal?: AbortSignal,
+  ): Promise<{ jobId: string }> {
+    const formData = new FormData()
+    const labels: Array<string | null> = []
+    for (const view of views) {
+      const base64 = view.data ?? await window.electron.fs.readFileBase64(view.path)
+      const byteArray = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+      const blob = new Blob([byteArray], { type: 'image/png' })
+      const filename = view.path.split(/[\\/]/).pop() ?? `${view.id}.png`
+      formData.append('images', blob, filename)
+      labels.push(view.label ?? null)
+    }
+    formData.append('view_labels', JSON.stringify(labels))
     formData.append('model_id', options.modelId)
     formData.append('remesh', options.remesh)
     formData.append('enable_texture', String(options.enableTexture))
@@ -111,5 +140,5 @@ export function useApi() {
     return { url: data.url }
   }
 
-  return { generateFromImage, pollJobStatus, cancelJob, getModelStatus, downloadModel, optimizeMesh, smoothMesh, importMesh }
+  return { generateFromImage, generateFromImages, pollJobStatus, cancelJob, getModelStatus, downloadModel, optimizeMesh, smoothMesh, importMesh }
 }

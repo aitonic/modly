@@ -1,18 +1,42 @@
 import { useState, useCallback } from 'react'
+import type { SourceViewInput } from '@shared/stores/appStore'
 import { useAppStore } from '@shared/stores/appStore'
 import { useGeneration } from '@shared/hooks/useGeneration'
 
+const VIEW_LABELS: Array<NonNullable<SourceViewInput['label']>> = ['front', 'left', 'right', 'back', 'three_quarter']
+
 export default function ImageUpload(): JSX.Element {
   const { currentJob } = useGeneration()
-  const { setSelectedImagePath, selectedImagePreviewUrl, setSelectedImagePreviewUrl, setSelectedImageData } = useAppStore()
+  const { setSelectedImagePath, selectedImagePreviewUrl, setSelectedImagePreviewUrl, setSelectedImageData, selectedSourceViews, setSelectedSourceViews } = useAppStore()
   const [isDragging, setIsDragging] = useState(false)
 
   const isGenerating = currentJob?.status === 'uploading' || currentJob?.status === 'generating'
 
   const handleFileSelect = useCallback(async () => {
-    const path = await window.electron.fs.selectImage()
-    if (!path) return
+    const paths = await window.electron.fs.selectImages()
+    if (paths.length === 0) return
+    if (paths.length >= 2) {
+      const views = await Promise.all(paths.slice(0, 6).map(async (path, index) => {
+        const base64 = await window.electron.fs.readFileBase64(path)
+        const byteArray = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+        const blob = new Blob([byteArray], { type: 'image/png' })
+        return {
+          id: crypto.randomUUID(),
+          path,
+          previewUrl: URL.createObjectURL(blob),
+          data: base64,
+          label: VIEW_LABELS[index] ?? undefined,
+        }
+      }))
+      setSelectedSourceViews(views)
+      setSelectedImageData(null)
+      setSelectedImagePath(views[0].path)
+      setSelectedImagePreviewUrl(views[0].previewUrl)
+      return
+    }
+    const path = paths[0]
     setSelectedImageData(null)
+    setSelectedSourceViews([])
     setSelectedImagePath(path)
 
     // Read via IPC → blob URL (file:// blocked when served from localhost in dev)
@@ -20,15 +44,43 @@ export default function ImageUpload(): JSX.Element {
     const byteArray = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
     const blob = new Blob([byteArray], { type: 'image/png' })
     setSelectedImagePreviewUrl(URL.createObjectURL(blob))
-  }, [setSelectedImagePath, setSelectedImagePreviewUrl, setSelectedImageData])
+  }, [setSelectedImagePath, setSelectedImagePreviewUrl, setSelectedImageData, setSelectedSourceViews])
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
+  const sourceViewFromFile = useCallback((file: File, index: number): Promise<SourceViewInput> => (
+    new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onload = (ev) => {
+        const dataUrl = ev.target?.result as string
+        const base64 = dataUrl.split(',')[1]
+        resolve({
+          id: crypto.randomUUID(),
+          path: (file as File & { path?: string }).path ?? `source-view-${index}.png`,
+          previewUrl: URL.createObjectURL(file),
+          data: base64,
+          label: VIEW_LABELS[index] ?? undefined,
+        })
+      }
+      reader.readAsDataURL(file)
+    })
+  ), [])
+
+  const handleDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault()
     setIsDragging(false)
-    const file = e.dataTransfer.files[0]
+    const dropped = Array.from(e.dataTransfer.files).filter((file) => file.type.startsWith('image/')).slice(0, 6)
+    if (dropped.length >= 2) {
+      const views = await Promise.all(dropped.map(sourceViewFromFile))
+      setSelectedSourceViews(views)
+      setSelectedImageData(null)
+      setSelectedImagePath(views[0].path)
+      setSelectedImagePreviewUrl(views[0].previewUrl)
+      return
+    }
+    const file = dropped[0]
     if (!file || !file.type.startsWith('image/')) return
 
     setSelectedImagePreviewUrl(URL.createObjectURL(file))
+    setSelectedSourceViews([])
 
     const filePath = (file as File & { path?: string }).path
     if (filePath) {
@@ -45,7 +97,7 @@ export default function ImageUpload(): JSX.Element {
       }
       reader.readAsDataURL(file)
     }
-  }, [setSelectedImagePath, setSelectedImagePreviewUrl, setSelectedImageData])
+  }, [setSelectedImagePath, setSelectedImagePreviewUrl, setSelectedImageData, setSelectedSourceViews, sourceViewFromFile])
 
   return (
     <div className="flex flex-col p-4 gap-3">
@@ -65,7 +117,13 @@ export default function ImageUpload(): JSX.Element {
           ${isGenerating ? 'cursor-not-allowed opacity-60' : ''}
         `}
       >
-        {selectedImagePreviewUrl ? (
+        {selectedSourceViews.length >= 2 ? (
+          <div className="grid grid-cols-2 gap-1.5 w-full h-full p-2">
+            {selectedSourceViews.slice(0, 4).map((view) => (
+              <img key={view.id} src={view.previewUrl} alt={view.label ?? 'Source view'} className="w-full h-full object-cover rounded-lg" />
+            ))}
+          </div>
+        ) : selectedImagePreviewUrl ? (
           <>
             <img
               src={selectedImagePreviewUrl}
@@ -79,6 +137,7 @@ export default function ImageUpload(): JSX.Element {
                   setSelectedImagePath(null)
                   setSelectedImagePreviewUrl(null)
                   setSelectedImageData(null)
+                  setSelectedSourceViews([])
                 }}
                 className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/70 hover:bg-black/90 text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
               >
@@ -107,6 +166,42 @@ export default function ImageUpload(): JSX.Element {
           </div>
         )}
       </div>
+
+      {selectedSourceViews.length >= 2 && !isGenerating && (
+        <div className="flex flex-col gap-2">
+          {selectedSourceViews.map((view, index) => (
+            <div key={view.id} className="flex items-center gap-2">
+              <img src={view.previewUrl} alt={view.label ?? 'Source view'} className="w-8 h-8 rounded object-cover border border-zinc-700" />
+              <select
+                value={view.label ?? ''}
+                onChange={(e) => {
+                  const value = e.target.value as SourceViewInput['label'] | ''
+                  setSelectedSourceViews(selectedSourceViews.map((item) => (
+                    item.id === view.id ? { ...item, label: value || undefined } : item
+                  )))
+                }}
+                className="flex-1 px-2 py-1.5 rounded-lg bg-zinc-800 border border-zinc-700/50 text-zinc-300 text-xs"
+              >
+                <option value="">view {index + 1}</option>
+                {VIEW_LABELS.map((label) => <option key={label} value={label}>{label}</option>)}
+              </select>
+              <button
+                onClick={() => {
+                  const next = selectedSourceViews.filter((item) => item.id !== view.id)
+                  setSelectedSourceViews(next)
+                  if (next.length < 2) {
+                    setSelectedImagePath(null)
+                    setSelectedImagePreviewUrl(null)
+                  }
+                }}
+                className="w-7 h-7 rounded-lg bg-zinc-800 border border-zinc-700/50 text-zinc-400 hover:text-zinc-200"
+              >
+                x
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

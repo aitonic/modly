@@ -25,6 +25,14 @@ export interface GenerationJob {
   textureHasAlpha?: boolean
   alphaSource?: string
   materialAlphaMode?: string
+  inputMode?: 'single_image' | 'multi_view'
+  sourceViewCount?: number
+  acceptedSourceViewCount?: number
+  sourceViews?: Array<Record<string, unknown>>
+  viewCoverageQuality?: string
+  viewCoverageErrors?: string[]
+  reconstructionMethod?: string
+  multiViewStrategy?: string
   thumbnailUrl?: string
   modelId?: string             // model used for this generation
   originalTriangles?: number   // polygon count of the original mesh
@@ -39,6 +47,14 @@ export interface GenerationOptions {
   enableTexture: boolean
   textureResolution: number
   modelParams: Record<string, any>
+}
+
+export interface SourceViewInput {
+  id: string
+  path: string
+  previewUrl: string
+  data?: string
+  label?: 'front' | 'left' | 'right' | 'back' | 'three_quarter'
 }
 
 export interface AppToast {
@@ -71,6 +87,8 @@ interface AppState {
   setSelectedImagePreviewUrl: (url: string | null) => void
   selectedImageData: string | null   // base64 content for drag & drop (when path is unavailable)
   setSelectedImageData: (data: string | null) => void
+  selectedSourceViews: SourceViewInput[]
+  setSelectedSourceViews: (views: SourceViewInput[]) => void
 
   // Generation options
   generationOptions: GenerationOptions
@@ -210,6 +228,8 @@ export const useAppStore = create<AppState>()(
       setSelectedImagePreviewUrl: (url) => set({ selectedImagePreviewUrl: url }),
       selectedImageData: null,
       setSelectedImageData: (data) => set({ selectedImageData: data }),
+      selectedSourceViews: [],
+      setSelectedSourceViews: (views) => set({ selectedSourceViews: views }),
       generationOptions: DEFAULT_OPTIONS,
       meshStats: null,
       setMeshStats: (stats) => set({ meshStats: stats }),

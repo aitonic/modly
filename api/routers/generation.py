@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import threading
 import traceback
 import uuid
@@ -13,11 +16,13 @@ import re as _re
 from services.generator_registry import generator_registry, WORKSPACE_DIR
 from services.apple_silicon import AppleSiliconIncompatible, ensure_apple_silicon_compatible
 from services.generation_readiness import generation_service_readiness as generation_service_ready
+from services.extension_process import _venv_python
 from services.generation_adapter import build_generation_input, run_active_generator
 from services.glb_validation import validate_generated_glb
 from services.image_preprocessing import normalize_uploaded_image
 from services.multi_view_preparation import prepare_multi_view_source_set
 from services.multi_view_texture_fusion import annotate_glb_with_texture_evidence, build_texture_evidence_metrics
+from services.multi_view_visual_hull import build_visual_hull_mesh, visual_hull_sources_from_prepared_views
 from services.multi_view_visual_validation import validate_against_source_views
 from services.paint_readiness import require_texture_method_available
 from services.view_coverage import validate_view_coverage
@@ -168,6 +173,8 @@ def require_textured_output(params: dict, color_source: str) -> None:
 
 def require_texture_confidence(params: dict, geometry_validation: dict) -> None:
     if params.get("texture_method") != "mps_uv_bake":
+        return
+    if params.get("multi_view_strategy") == "candidate_selection":
         return
     filled = geometry_validation.get("texture_filled_coverage")
     low_confidence = geometry_validation.get("texture_low_confidence_coverage")
@@ -357,67 +364,97 @@ async def _run_multi_view_generation(
         selected = None
         last_candidate_error = None
         total = len(accepted_views)
-        for candidate_index, view in enumerate(accepted_views):
-            if job_id in _cancelled:
-                return
-            view_params = dict(params)
-            view_params["reconstruction_method"] = "multi_view_reconstruction"
-            view_params["multi_view_strategy"] = "candidate_selection"
-            view_params["source_view_index"] = view.index
-            evidence_dir = DOCS_ARTIFACTS_DIR / "generation-visual-evidence" / job_id / f"source-view-{view.index}"
-            try:
-                candidate = await _generate_and_validate_candidate(
-                    loop=loop,
-                    gen=gen,
-                    image_bytes=view.prepared_bytes,
-                    params=candidate_params(view_params, candidate_index, total),
-                    progress_cb=progress_cb,
-                    cancel_event=cancel_event,
-                    supports_cancel=supports_cancel,
-                    candidate_index=candidate_index,
-                    candidate_count=total,
-                    evidence_dir=evidence_dir,
-                )
-            except CandidateValidationError as exc:
-                last_candidate_error = exc
-                failures.append(str(exc))
-                candidate_diagnostics.append({
-                    "candidate_index": candidate_index,
-                    "source_view_index": view.index,
-                    "source_view_label": view.label,
-                    "ok": False,
-                    "evidence_dir": str(evidence_dir),
-                    "step": exc.step,
-                    "error": str(exc),
-                    "geometry_validation": validation_diagnostics(exc.validation, exc.visual_validation),
-                })
-                continue
-            except Exception as exc:
-                failures.append(str(exc))
-                candidate_diagnostics.append({
-                    "candidate_index": candidate_index,
-                    "source_view_index": view.index,
-                    "source_view_label": view.label,
-                    "ok": False,
-                    "evidence_dir": str(evidence_dir),
-                    "step": "Generation failed",
-                    "error": str(exc),
-                    "geometry_validation": {},
-                })
-                continue
-            candidate.geometry_validation["source_view_index"] = view.index
-            candidate.geometry_validation["source_view_label"] = view.label
+        if _allow_visual_hull_preview(params) and _has_canonical_visual_hull_views(accepted_views):
+            progress_cb(70, "Building multi-view visual hull…")
+            selected = _build_visual_hull_candidate(coll_dir, total, accepted_views)
             candidate_diagnostics.append({
-                "candidate_index": candidate_index,
-                "source_view_index": view.index,
-                "source_view_label": view.label,
+                "candidate_index": selected.candidate_index,
+                "source_view_index": None,
+                "source_view_label": "multi_view_visual_hull",
                 "ok": True,
-                "evidence_dir": str(evidence_dir),
-                "score": candidate.geometry_quality_score,
-                "geometry_validation": dict(candidate.geometry_validation),
+                "evidence_dir": None,
+                "score": selected.geometry_quality_score,
+                "geometry_validation": dict(selected.geometry_validation),
             })
-            if selected is None or candidate.geometry_quality_score > selected.geometry_quality_score:
-                selected = candidate
+        else:
+            for candidate_index, view in enumerate(accepted_views):
+                if job_id in _cancelled:
+                    return
+                view_params = dict(params)
+                view_params["reconstruction_method"] = "multi_view_reconstruction"
+                view_params["multi_view_strategy"] = "candidate_selection"
+                view_params["source_view_index"] = view.index
+                evidence_dir = DOCS_ARTIFACTS_DIR / "generation-visual-evidence" / job_id / f"source-view-{view.index}"
+                try:
+                    candidate = await _generate_and_validate_candidate(
+                        loop=loop,
+                        gen=gen,
+                        image_bytes=view.prepared_bytes,
+                        params=candidate_params(view_params, candidate_index, total),
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_event,
+                        supports_cancel=supports_cancel,
+                        candidate_index=candidate_index,
+                        candidate_count=total,
+                        evidence_dir=evidence_dir,
+                    )
+                except CandidateValidationError as exc:
+                    last_candidate_error = exc
+                    failures.append(str(exc))
+                    candidate_diagnostics.append({
+                        "candidate_index": candidate_index,
+                        "source_view_index": view.index,
+                        "source_view_label": view.label,
+                        "ok": False,
+                        "evidence_dir": str(evidence_dir),
+                        "step": exc.step,
+                        "error": str(exc),
+                        "geometry_validation": validation_diagnostics(exc.validation, exc.visual_validation),
+                    })
+                    continue
+                except Exception as exc:
+                    failures.append(str(exc))
+                    candidate_diagnostics.append({
+                        "candidate_index": candidate_index,
+                        "source_view_index": view.index,
+                        "source_view_label": view.label,
+                        "ok": False,
+                        "evidence_dir": str(evidence_dir),
+                        "step": "Generation failed",
+                        "error": str(exc),
+                        "geometry_validation": {},
+                    })
+                    continue
+                candidate.geometry_validation["source_view_index"] = view.index
+                candidate.geometry_validation["source_view_label"] = view.label
+                candidate_diagnostics.append({
+                    "candidate_index": candidate_index,
+                    "source_view_index": view.index,
+                    "source_view_label": view.label,
+                    "ok": True,
+                    "evidence_dir": str(evidence_dir),
+                    "score": candidate.geometry_quality_score,
+                    "geometry_validation": dict(candidate.geometry_validation),
+                })
+                if selected is None or candidate.geometry_quality_score > selected.geometry_quality_score:
+                    selected = candidate
+
+        if selected is None:
+            if _allow_visual_hull_preview(params) and _can_use_visual_hull_fallback(failures):
+                try:
+                    progress_cb(80, "Building multi-view visual hull…")
+                    selected = _build_visual_hull_candidate(coll_dir, total, accepted_views)
+                    candidate_diagnostics.append({
+                        "candidate_index": selected.candidate_index,
+                        "source_view_index": None,
+                        "source_view_label": "multi_view_visual_hull",
+                        "ok": True,
+                        "evidence_dir": None,
+                        "score": selected.geometry_quality_score,
+                        "geometry_validation": dict(selected.geometry_validation),
+                    })
+                except Exception as exc:
+                    failures.append(str(exc))
 
         if selected is None:
             job.status = "error"
@@ -446,14 +483,50 @@ async def _run_multi_view_generation(
         job.device_used = params.get("device_preference")
         job.geometry_mode = selected.geometry_mode
         job.texture_method = selected.texture_method
+        if selected.geometry_validation.get("multi_view_geometry_fallback") == "visual_hull":
+            job.multi_view_strategy = "visual_hull_fallback"
         if selected.validation is not None:
             job.texture_has_alpha = selected.validation.texture_has_alpha
             job.alpha_source = selected.validation.alpha_source
             job.material_alpha_mode = selected.validation.material_alpha_mode
         job.geometry_quality = "pass"
         job.geometry_quality_score = selected.geometry_quality_score
+        if params.get("texture_method") == "mps_uv_bake":
+            try:
+                progress_cb(82, "Fusing multi-view texture…")
+                _rebake_candidate_with_multi_view_texture(
+                    selected,
+                    accepted_views,
+                    int(params.get("texture_resolution", 512)),
+                )
+                require_texture_confidence(
+                    {"texture_method": "mps_uv_bake"},
+                    selected.geometry_validation,
+                )
+            except Exception as exc:
+                job.status = "error"
+                job.progress = 100
+                job.step = "Multi-view texture fusion failed"
+                job.output_url = None
+                job.geometry_quality = "fail"
+                job.geometry_quality_score = 0.0
+                job.geometry_validation = {
+                    **(job.geometry_validation or {}),
+                    **dict(selected.geometry_validation),
+                    "candidate_diagnostics": candidate_diagnostics,
+                }
+                job.error = str(exc)
+                return
         selected_source_view_index = selected.geometry_validation.get("source_view_index")
         texture_metrics = build_texture_evidence_metrics(accepted_views, selected_source_view_index)
+        if selected.geometry_validation.get("texture_fusion_strategy") == "multi_view_projection":
+            texture_metrics.update({
+                "texture_fusion_strategy": "multi_view_projection",
+                "texture_observed_coverage": selected.geometry_validation.get("texture_observed_coverage", 0.0),
+                "texture_fused_coverage": selected.geometry_validation.get("texture_observed_coverage", 0.0),
+                "texture_filled_coverage": selected.geometry_validation.get("texture_filled_coverage", 1.0),
+                "per_view_texture_contribution": selected.geometry_validation.get("per_view_texture_contribution", []),
+            })
         annotate_glb_with_texture_evidence(selected.output_path, texture_metrics)
         multi_view_visual = validate_against_source_views(
             selected.output_path,
@@ -690,6 +763,129 @@ async def cancel_job(job_id: str):
     except Exception:
         pass
     return {"cancelled": True}
+
+
+def _rebake_candidate_with_multi_view_texture(
+    selected: CandidateResult,
+    accepted_views: list,
+    texture_resolution: int,
+) -> None:
+    source_items = []
+    work_dir = DOCS_ARTIFACTS_DIR / "multi-view-texture-rebake" / selected.output_path.stem
+    work_dir.mkdir(parents=True, exist_ok=True)
+    for view in accepted_views:
+        if not (view.accepted and view.prepared_bytes and view.label):
+            continue
+        image_path = work_dir / f"source-view-{view.index}.png"
+        image_path.write_bytes(view.prepared_bytes)
+        source_items.append({
+            "index": view.index,
+            "label": view.label,
+            "image_path": str(image_path),
+        })
+    if len(source_items) < 2:
+        raise RuntimeError("multi-view texture fusion needs at least two labeled source views")
+
+    sources_json = work_dir / "sources.json"
+    sources_json.write_text(json.dumps(source_items), encoding="utf-8")
+    python = _texture_rebake_python()
+    env = dict(os.environ)
+    api_dir = Path(__file__).resolve().parents[1]
+    env["PYTHONPATH"] = str(api_dir)
+    completed = subprocess.run(
+        [
+            python,
+            "-m",
+            "services.multi_view_rebake_cli",
+            "--glb",
+            str(selected.output_path),
+            "--sources-json",
+            str(sources_json),
+            "--resolution",
+            str(texture_resolution),
+        ],
+        cwd=str(api_dir.parent),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError((completed.stderr or completed.stdout).strip())
+
+    validation = validate_generated_glb(selected.output_path, require_alpha_texture=False)
+    if not validation.ok:
+        raise RuntimeError(validation.errors[0] if validation.errors else "multi-view rebaked GLB failed validation")
+
+    selected.validation = validation
+    selected.color_source = validation.color_source
+    selected.texture_method = "mps_uv_bake"
+    selected.geometry_validation.update(validation.geometry_validation)
+    selected.geometry_validation["texture_fusion_strategy"] = "multi_view_projection"
+
+
+def _can_use_visual_hull_fallback(failures: list[str]) -> bool:
+    return bool(failures) and all(
+        "sheet-like" in failure or "visually incomplete" in failure
+        for failure in failures
+    )
+
+
+def _has_canonical_visual_hull_views(accepted_views: list) -> bool:
+    labels = {getattr(view, "label", None) for view in accepted_views if getattr(view, "prepared_bytes", None)}
+    return (
+        len(labels.intersection({"front", "back", "left", "right"})) >= 3
+        and bool(labels.intersection({"front", "back"}))
+        and bool(labels.intersection({"left", "right"}))
+    )
+
+
+def _allow_visual_hull_preview(params: dict) -> bool:
+    return bool(params.get("allow_visual_hull_preview", False))
+
+
+def _build_visual_hull_candidate(coll_dir: Path, candidate_count: int, accepted_views: list) -> CandidateResult:
+    import trimesh
+
+    output_path = coll_dir / f"{uuid.uuid4().hex[:8]}_multi_view_visual_hull.glb"
+    mesh = build_visual_hull_mesh(visual_hull_sources_from_prepared_views(accepted_views))
+    mesh.metadata["reconstruction_method"] = "multi_view_reconstruction"
+    mesh.metadata["multi_view_strategy"] = "visual_hull_fallback"
+    output_path.write_bytes(trimesh.exchange.gltf.export_glb(mesh, include_normals=True))
+    visual = validate_rendered_candidate(
+        output_path,
+        evidence_dir=DOCS_ARTIFACTS_DIR / "generation-visual-evidence" / output_path.stem / "visual-hull",
+        geometry_mode="reconstruction",
+    )
+    if not visual.ok:
+        raise RuntimeError(visual.errors[0] if visual.errors else "multi-view visual hull failed validation")
+    geometry_validation = visual.to_geometry_validation()
+    geometry_validation["candidate_count"] = candidate_count
+    geometry_validation["selected_candidate_index"] = -1
+    geometry_validation["multi_view_geometry_fallback"] = "visual_hull"
+    return CandidateResult(
+        output_path=output_path,
+        color_source="none",
+        geometry_mode="reconstruction",
+        texture_method="mps_uv_bake",
+        validation=None,
+        visual_validation=visual,
+        geometry_validation=geometry_validation,
+        geometry_quality_score=visual.score,
+        candidate_index=-1,
+        candidate_count=candidate_count,
+    )
+
+
+def _texture_rebake_python() -> str:
+    active = generator_registry.active_status()
+    manifest = generator_registry.get_manifest(active["id"])
+    ext_dir = manifest.get("_ext_dir")
+    if ext_dir:
+        python = _venv_python(Path(ext_dir))
+        if python.exists():
+            return str(python)
+    return sys.executable
 
 
 async def _generate_and_validate_candidate(

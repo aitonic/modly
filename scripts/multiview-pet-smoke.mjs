@@ -1,4 +1,5 @@
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { basename, extname, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -78,12 +79,35 @@ function captureChromeScreenshot(viewerPath, screenshotPath) {
   const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   return spawnSync(chrome, [
     '--headless=new',
-    '--disable-gpu',
+    '--use-angle=metal',
     '--allow-file-access-from-files',
+    '--run-all-compositor-stages-before-draw',
+    '--virtual-time-budget=10000',
     '--window-size=1200,900',
     `--screenshot=${screenshotPath}`,
     `file://${viewerPath}`,
   ], { stdio: 'inherit' })
+}
+
+function assertScreenshotHasModel(screenshotPath) {
+  const python = existsSync('api/.venv/bin/python') ? 'api/.venv/bin/python' : 'python3'
+  const check = spawnSync(python, [
+    '-c',
+    `from PIL import Image
+import numpy as np
+import sys
+path = sys.argv[1]
+image = Image.open(path).convert("RGB")
+pixels = np.asarray(image, dtype=np.uint8)
+background = np.array([17, 17, 17], dtype=np.int16)
+delta = np.abs(pixels.astype(np.int16) - background).max(axis=2)
+changed = float((delta > 8).mean())
+if changed < 0.01:
+    raise SystemExit(f"screenshot contains only the viewer background: changed_pixel_ratio={changed:.6f}")
+print(f"screenshot changed_pixel_ratio={changed:.6f}")`,
+    screenshotPath,
+  ], { stdio: 'inherit' })
+  return check.status === 0
 }
 
 const apiBase = argValue('--api', 'http://127.0.0.1:8765')
@@ -193,8 +217,10 @@ const glb = spawnSync('npm', [
 
 const viewerPath = await writeViewer({ outDir, apiBase, outputUrl })
 if (!hasArg('--no-browser-screenshot')) {
-  const screenshot = captureChromeScreenshot(viewerPath, `${outDir}/browser.png`)
+  const screenshotPath = `${outDir}/browser.png`
+  const screenshot = captureChromeScreenshot(viewerPath, screenshotPath)
   if (screenshot.status !== 0) process.exit(1)
+  if (!assertScreenshotHasModel(screenshotPath)) process.exit(1)
 }
 
 const textureEvidence = status.geometry_validation?.multi_view_texture_evidence ?? {}

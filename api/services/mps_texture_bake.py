@@ -16,6 +16,13 @@ class TextureBakeResult:
     low_confidence_coverage: float
 
 
+@dataclass
+class MultiViewTextureSource:
+    label: str
+    image: Image.Image
+    index: int | None = None
+
+
 def apply_mps_uv_bake(mesh: Any, source_image: Image.Image, texture_resolution: int = 512) -> TextureBakeResult:
     import trimesh
 
@@ -38,14 +45,47 @@ def apply_mps_uv_bake(mesh: Any, source_image: Image.Image, texture_resolution: 
     return _bake_trimesh(mesh, source_image, texture_resolution)
 
 
-def _bake_trimesh(mesh: Any, source_image: Image.Image, texture_resolution: int) -> TextureBakeResult:
+def apply_mps_uv_bake_multi_view(mesh: Any, sources: list[Any], texture_resolution: int = 512) -> TextureBakeResult:
+    import trimesh
+
+    texture_sources = _normalize_texture_sources(sources)
+    if not texture_sources:
+        raise RuntimeError("mps_uv_bake_unavailable: multi-view texture sources are empty")
+
+    if isinstance(mesh, trimesh.Scene):
+        observed = []
+        filled = []
+        low_confidence = []
+        for geom in mesh.geometry.values():
+            result = _bake_trimesh(geom, texture_sources[0].image, texture_resolution, texture_sources)
+            observed.append(result.observed_coverage)
+            filled.append(result.filled_coverage)
+            low_confidence.append(result.low_confidence_coverage)
+        mesh.metadata["texture_fusion_strategy"] = "multi_view_projection"
+        return TextureBakeResult(
+            mesh=mesh,
+            observed_coverage=float(np.mean(observed)) if observed else 0.0,
+            filled_coverage=float(np.mean(filled)) if filled else 1.0,
+            low_confidence_coverage=float(np.mean(low_confidence)) if low_confidence else 1.0,
+        )
+
+    return _bake_trimesh(mesh, texture_sources[0].image, texture_resolution, texture_sources)
+
+
+def _bake_trimesh(
+    mesh: Any,
+    source_image: Image.Image,
+    texture_resolution: int,
+    multi_view_sources: list[MultiViewTextureSource] | None = None,
+) -> TextureBakeResult:
     import torch
     import trimesh
     _prefer_compiled_texture_packages()
     from texture_baker import TextureBaker
     from uv_unwrapper import Unwrapper
 
-    mesh = _trim_mesh_to_source_silhouette(mesh, source_image)
+    if multi_view_sources is None:
+        mesh = _trim_mesh_to_source_silhouette(mesh, source_image)
     texture_resolution = max(64, min(2048, int(texture_resolution)))
     vertices = np.asarray(mesh.vertices, dtype=np.float32)
     faces = np.asarray(mesh.faces, dtype=np.int64)
@@ -69,11 +109,21 @@ def _bake_trimesh(mesh: Any, source_image: Image.Image, texture_resolution: int)
     baked_faces = np.arange(len(baked_vertices), dtype=np.int64).reshape(-1, 3)
     baked_uv = np.clip(uv_unique[corner_uv_indices], 0.0, 1.0)
 
-    vertex_colors, observed_mask, low_confidence_mask = _project_source_colors(
-        baked_vertices,
-        np.asarray(mesh.vertex_normals, dtype=np.float32)[corner_vertex_indices],
-        source_image,
-    )
+    baked_normals = np.asarray(mesh.vertex_normals, dtype=np.float32)[corner_vertex_indices]
+    if multi_view_sources is None:
+        vertex_colors, observed_mask, low_confidence_mask, contribution = _project_source_colors(
+            baked_vertices,
+            baked_normals,
+            source_image,
+        )
+        fusion_strategy = "single_view_projection"
+    else:
+        vertex_colors, observed_mask, low_confidence_mask, contribution = _project_multi_view_source_colors(
+            baked_vertices,
+            baked_normals,
+            multi_view_sources,
+        )
+        fusion_strategy = "multi_view_projection"
 
     uv_tensor = torch.from_numpy(baked_uv).to(device=bake_device, dtype=torch.float32)
     color_tensor = torch.from_numpy(vertex_colors).to(device=bake_device, dtype=torch.float32)
@@ -101,9 +151,11 @@ def _bake_trimesh(mesh: Any, source_image: Image.Image, texture_resolution: int)
     low_confidence_coverage = float(low_confidence_mask.mean()) if low_confidence_mask.size else 1.0
     filled_coverage = float(1.0 - observed_coverage)
     mesh.metadata["texture_method"] = "mps_uv_bake"
+    mesh.metadata["texture_fusion_strategy"] = fusion_strategy
     mesh.metadata["texture_observed_coverage"] = observed_coverage
     mesh.metadata["texture_filled_coverage"] = filled_coverage
     mesh.metadata["texture_low_confidence_coverage"] = low_confidence_coverage
+    mesh.metadata["per_view_texture_contribution"] = contribution
     return TextureBakeResult(mesh, observed_coverage, filled_coverage, low_confidence_coverage)
 
 
@@ -144,7 +196,11 @@ def _trim_mesh_to_source_silhouette(mesh: Any, source_image: Image.Image) -> Any
     return mesh
 
 
-def _project_source_colors(vertices: np.ndarray, normals: np.ndarray, source_image: Image.Image) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _project_source_colors(
+    vertices: np.ndarray,
+    normals: np.ndarray,
+    source_image: Image.Image,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict]]:
     rgba_image = source_image.convert("RGBA")
     rgba = np.asarray(rgba_image, dtype=np.uint8)
     rgb = rgba[:, :, :3]
@@ -169,7 +225,114 @@ def _project_source_colors(vertices: np.ndarray, normals: np.ndarray, source_ima
     low_confidence = ~observed
     colors = sampled.copy()
     colors[~front_facing] = 0.65 * colors[~front_facing] + 0.35 * fallback
-    return colors.astype(np.float32), observed, low_confidence
+    return colors.astype(np.float32), observed, low_confidence, [{
+        "source_view_index": None,
+        "source_view_label": "single",
+        "contribution": float(observed.mean()) if observed.size else 0.0,
+    }]
+
+
+def _project_multi_view_source_colors(
+    vertices: np.ndarray,
+    normals: np.ndarray,
+    sources: list[MultiViewTextureSource],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict]]:
+    candidates = []
+    fallback_colors = []
+    for source in sources:
+        view = _view_spec(source.label)
+        if view is None:
+            continue
+        sampled, sampled_alpha = _sample_source_view(vertices, source.image, view["axes"], view["flip_u"])
+        score = normals @ view["direction"]
+        observed = np.logical_and(sampled_alpha, score > -0.10)
+        candidates.append((source, sampled, observed, score))
+        if sampled_alpha.any():
+            fallback_colors.append(sampled[sampled_alpha])
+
+    if not candidates:
+        return _project_source_colors(vertices, normals, sources[0].image)
+
+    if fallback_colors:
+        fallback = np.median(np.concatenate(fallback_colors, axis=0), axis=0).astype(np.float32)
+    else:
+        fallback = np.array([0.65, 0.65, 0.65], dtype=np.float32)
+
+    colors = np.tile(fallback, (len(vertices), 1)).astype(np.float32)
+    best_score = np.full((len(vertices),), -np.inf, dtype=np.float32)
+    selected = np.full((len(vertices),), -1, dtype=np.int32)
+    for source_index, (_source, sampled, observed, score) in enumerate(candidates):
+        take = np.logical_and(observed, score > best_score)
+        colors[take] = sampled[take]
+        best_score[take] = score[take]
+        selected[take] = source_index
+
+    observed_mask = selected >= 0
+    contribution = []
+    total = max(1, int(observed_mask.sum()))
+    for source_index, (source, _sampled, _observed, _score) in enumerate(candidates):
+        contribution.append({
+            "source_view_index": source.index,
+            "source_view_label": source.label,
+            "contribution": float((selected == source_index).sum() / total),
+        })
+    return colors.astype(np.float32), observed_mask, ~observed_mask, contribution
+
+
+def _sample_source_view(
+    vertices: np.ndarray,
+    source_image: Image.Image,
+    axes: tuple[int, int],
+    flip_u: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    rgba_image = source_image.convert("RGBA")
+    rgba = np.asarray(rgba_image, dtype=np.uint8)
+    rgb = rgba[:, :, :3]
+    alpha_image = rgba_image.getchannel("A")
+    alpha = np.asarray(alpha_image, dtype=np.uint8) > 8
+    observed_alpha = np.asarray(alpha_image.filter(ImageFilter.MaxFilter(31)), dtype=np.uint8) > 8
+    filled_rgb = _fill_source_rgb(rgb.copy(), alpha)
+
+    mins = vertices.min(axis=0)
+    spans = np.maximum(vertices.max(axis=0) - mins, 1e-6)
+    u = (vertices[:, axes[0]] - mins[axes[0]]) / spans[axes[0]]
+    if flip_u:
+        u = 1.0 - u
+    v = 1.0 - (vertices[:, axes[1]] - mins[axes[1]]) / spans[axes[1]]
+    x = np.clip((u * (rgba_image.width - 1)).round().astype(np.int64), 0, rgba_image.width - 1)
+    y = np.clip((v * (rgba_image.height - 1)).round().astype(np.int64), 0, rgba_image.height - 1)
+    return filled_rgb[y, x].astype(np.float32) / 255.0, observed_alpha[y, x]
+
+
+def _view_spec(label: str) -> dict | None:
+    specs = {
+        "front": {"axes": (0, 1), "direction": np.array([0.0, 0.0, 1.0], dtype=np.float32), "flip_u": False},
+        "back": {"axes": (0, 1), "direction": np.array([0.0, 0.0, -1.0], dtype=np.float32), "flip_u": True},
+        "left": {"axes": (2, 1), "direction": np.array([-1.0, 0.0, 0.0], dtype=np.float32), "flip_u": False},
+        "right": {"axes": (2, 1), "direction": np.array([1.0, 0.0, 0.0], dtype=np.float32), "flip_u": True},
+        "three_quarter": {"axes": (0, 1), "direction": np.array([0.5, 0.0, 0.866], dtype=np.float32), "flip_u": False},
+    }
+    return specs.get(label)
+
+
+def _normalize_texture_sources(sources: list[Any]) -> list[MultiViewTextureSource]:
+    result = []
+    for index, source in enumerate(sources):
+        if isinstance(source, MultiViewTextureSource):
+            result.append(source)
+            continue
+        if isinstance(source, dict):
+            label = source.get("label")
+            image = source.get("image")
+            source_index = source.get("index", index)
+        else:
+            label = getattr(source, "label", None)
+            image = getattr(source, "image", None)
+            source_index = getattr(source, "index", index)
+        if not label or image is None:
+            continue
+        result.append(MultiViewTextureSource(str(label), image.convert("RGBA"), source_index))
+    return result
 
 
 def _fill_source_rgb(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:

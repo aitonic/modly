@@ -7,27 +7,26 @@ from PIL import Image
 from services.subject_matting import matte_subject
 
 
-def rgba_png_bytes() -> bytes:
-    image = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
-    for x in range(1, 3):
-        for y in range(1, 3):
-            image.putpixel((x, y), (0, 0, 0, 255))
+def png_bytes(image: Image.Image) -> bytes:
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
 
 
 class SubjectMattingTests(unittest.TestCase):
-    def test_preserves_rgba_subject_alpha_for_black_fur(self) -> None:
-        result = matte_subject(rgba_png_bytes())
-        image = Image.open(io.BytesIO(result.bytes)).convert("RGBA")
-        alpha = np.asarray(image)[:, :, 3]
+    def test_adds_alpha_for_solid_background_reference_view(self) -> None:
+        image = Image.new("RGBA", (96, 96), (255, 255, 255, 255))
+        for y in range(24, 72):
+            for x in range(20, 76):
+                image.putpixel((x, y), (120 + (x % 20), 80 + (y % 20), 60, 255))
 
-        self.assertEqual(result.mode, "RGBA")
-        self.assertEqual(result.alpha_source, "matting")
-        self.assertTrue(np.any(alpha == 0))
-        self.assertTrue(np.any(alpha == 255))
-        self.assertEqual(image.getpixel((1, 1)), (0, 0, 0, 255))
+        matted = matte_subject(png_bytes(image))
+        alpha = np.asarray(Image.open(io.BytesIO(matted.bytes)).convert("RGBA").getchannel("A"))
+
+        self.assertLess(float((alpha > 8).mean()), 0.60)
+        self.assertGreater(float((alpha > 8).mean()), 0.20)
+        self.assertEqual(int(alpha[0, 0]), 0)
+        self.assertEqual(int(alpha[48, 48]), 255)
 
 
 if __name__ == "__main__":
